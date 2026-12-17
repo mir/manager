@@ -1,0 +1,238 @@
+// Reads never change a conversation's read position.
+import { redact } from './core.ts'
+import { type Json, type Slack, SlackError, rows, utc } from './slack_client.ts'
+
+export const MENTIONS = 'at_user,unjoined_channel_mention,at_user_group,at_channel,at_everyone,keyword'
+export const FEED = { limit: 50, mode: 'chrono_v1', archive_only: false, priority_only: false, is_activity_inbox: true }
+export const COUNTS = { thread_counts_by_channel: true, org_wide_aware: true, include_all_unreads: true }
+const MAX_TEXT = 4000
+
+export function since(value: string): number {
+  const relative = /^(\d+)([mhd])$/.exec(value)
+  const units: Record<string, number> = { m: 60, h: 3600, d: 86400 }
+  const now = Date.now() / 1000
+  let at = NaN
+  if (relative) at = now - Number(relative[1]) * units[relative[2]]
+  else if (/^\d{10}(\.\d+)?$/.test(value)) at = Number(value)
+  else if (/^\d{4}-\d\d-\d\d(?:[T ].+)?$/.test(value)) {
+    const date = value.slice(0, 10)
+    if (Number.isFinite(Date.parse(date)) && new Date(date).toISOString().startsWith(date))
+      at = Date.parse(value) / 1000
+  }
+  if (!Number.isFinite(new Date(at * 1000).getTime()))
+    throw new SlackError('USAGE', 'Cannot read --since. Use 30m, 2h, 1d, an ISO time or a Slack timestamp')
+  if (at > now) throw new SlackError('USAGE', '--since is in the future')
+  return at
+}
+
+export function stamp(value: unknown, method: string): number {
+  if (typeof value !== 'string' || !/^\d{10}(\.\d+)?$/.test(value))
+    throw new SlackError('API_CHANGED', 'A timestamp field is missing or has a new format', method)
+  return Number(value)
+}
+
+export function checkLink(ref: string, api: Slack, channel: string): string | null {
+  if (!ref.startsWith('https://')) return null
+  const { origin, searchParams } = new URL(ref)
+  if (origin !== new URL(api.url).origin)
+    throw new SlackError('USAGE', 'The link is from another Slack workspace')
+  if (searchParams.getAll('cid').some(id => id !== channel))
+    throw new SlackError('USAGE', 'The link names two different conversations')
+  const threads = searchParams.getAll('thread_ts')
+  if (threads.length > 1 || threads.some(ts => !/^\d{10}\.\d{6}$/.test(ts)))
+    throw new SlackError('USAGE', 'The link has an ambiguous thread reference')
+  return threads[0] ?? null
+}
+
+function localTime(seconds: number): string {
+  const date = new Date(seconds * 1000)
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ')
+}
+
+export class Reader {
+  readonly api: Slack
+  private names = new Map<string, string>()
+
+  constructor(api: Slack) { this.api = api }
+
+  async name(user?: string): Promise<string> {
+    if (!user) return 'unknown'
+    if (!this.names.has(user)) {
+      let name = user
+      try {
+        const { user: u } = await this.api.call('users.info', { user })
+        name = u?.real_name || u?.name || user
+      } catch (e) {
+        if (!(e instanceof SlackError && e.kind === 'NO_ACCESS')) throw e
+      }
+      this.names.set(user, name)
+    }
+    return this.names.get(user)!
+  }
+
+  async item(m: Json, channel: string, source: string, method: string): Promise<Json> {
+    const seconds = stamp(m.ts, method)
+    const raw = redact(m.text || '')
+    const mention = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g
+    for (const match of raw.matchAll(mention)) await this.name(match[1])
+    const text = Array.from(raw.replace(mention, (_, id) => '@' + this.names.get(id)))
+    const thread = m.thread_ts
+    const link = `${this.api.url.replace(/\/+$/, '')}/archives/${channel}/p${m.ts.replace('.', '')}`
+    return {
+      id: `${channel}-${m.ts}`, sources: [source], channel, ts: m.ts, time: localTime(seconds),
+      ...(thread && { threadTs: thread }),
+      from: m.user ? await this.name(m.user) : m.username || m.bot_profile?.name || 'bot',
+      mine: m.user === this.api.me, text: text.slice(0, MAX_TEXT).join(''),
+      ...(text.length > MAX_TEXT && { truncated: true }),
+      ...(m.files?.length && { files: m.files.length }),
+      permalink: link + (thread && thread !== m.ts ? `?thread_ts=${thread}&cid=${channel}` : ''),
+    }
+  }
+
+  async pages(method: string, field: string, most: number, params: Json,
+              stop?: (page: Json[]) => boolean): Promise<Json[]> {
+    const out: Json[] = []
+    const seen = new Set<string>()
+    let cursor = ''
+    for (let n = 0; n < most; n++) {
+      const r = await this.api.call(method, { ...params, ...(cursor && { cursor }) })
+      const page = rows(r, field, method)
+      out.push(...page)
+      cursor = r.response_metadata?.next_cursor || ''
+      if (stop?.(page) || (!cursor && !r.has_more)) return out
+      if (!cursor || typeof cursor !== 'string' || seen.has(cursor))
+        throw new SlackError('API_CHANGED', 'More results exist, but no usable next_cursor', method)
+      seen.add(cursor)
+    }
+    throw new SlackError('USAGE', `Too much history (over ${most} pages). Use a later --since or read in Slack`, method)
+  }
+
+  async feed(types: string, start: number): Promise<Json[]> {
+    const method = 'activity.feed'
+    const found = await this.pages(method, 'items', 10, { ...FEED, types, unread_only: false },
+      page => page.length > 0 && stamp(page.at(-1)?.feed_ts, method) < start)
+    if (!found.length)
+      throw new SlackError('API_CHANGED', `The feed returned no rows at all for ${types.split(',')[0]}`, method)
+    return found.filter(r => stamp(r.feed_ts, method) >= start)
+  }
+
+  async thread(channel: string, ts: string, start = 0): Promise<Json[]> {
+    const method = 'conversations.replies'
+    const found = await this.pages(method, 'messages', 10, {
+      channel, ts, limit: 200, ...(start && { oldest: start.toFixed(6) }),
+    })
+    if (!start && !found.length)
+      throw new SlackError('API_CHANGED', 'The thread returned no messages, not even its first', method)
+    return found.filter(m => stamp(m.ts, method) >= start)
+  }
+
+  async one(channel: string, ts: string, thread?: string, tryReply = false): Promise<Json> {
+    const method = thread ? 'conversations.replies' : 'conversations.history'
+    const result = await this.api.call(method, {
+      channel, ...(thread && { ts: thread }), oldest: ts, latest: ts, inclusive: true, limit: 2,
+    })
+    let m = rows(result, 'messages', method).find(m => m.ts === ts)
+    // Reactions can point into a thread without giving its root.
+    if (!m && !thread && tryReply) {
+      const reply = await this.api.call('conversations.replies', { channel, ts, limit: 2 })
+      m = rows(reply, 'messages', 'conversations.replies').find(m => m.ts === ts)
+    }
+    if (!m) throw new SlackError('NO_ACCESS', 'Message was deleted or is not readable', method)
+    return m
+  }
+
+  async inbox(start: number, exclude: string[] = []): Promise<Json> {
+    const found = new Map<string, Json>()
+    const warnings: string[] = [], covered: string[] = []
+    const add = async (m: Json, channel: string, source: string, method: string) => {
+      const i = await this.item(m, channel, source, method)
+      const old = found.get(i.id)
+      if (!old) found.set(i.id, i)
+      else if (!old.sources.includes(source)) old.sources.push(source)
+    }
+    const guard = async (what: string, read: () => Promise<void>) => {
+      try { await read() }
+      catch (e) {
+        if (!(e instanceof SlackError) || ['TOKEN_EXPIRED', 'BLOCKED'].includes(e.kind)) throw e
+        warnings.push(`${what}: ${e.kind} ${e.method || ''} ${e.message}`)
+      }
+    }
+    const dms = async () => {
+      const c = await this.api.call('client.counts', COUNTS)
+      const every = [...rows(c, 'ims', 'client.counts'), ...rows(c, 'mpims', 'client.counts')]
+      if (!every.length) throw new SlackError('API_CHANGED', 'No DMs listed at all', 'client.counts')
+      for (const { id, latest } of every) {
+        if (!id || !/^\d+(\.\d+)?$/.test(String(latest)))
+          throw new SlackError('API_CHANGED', 'DM entries lack an ID or latest timestamp', 'client.counts')
+        if (exclude.includes(id) || Number(latest) < start) continue
+        await guard(`dms ${id}`, async () => {
+          const method = 'conversations.history'
+          const page = await this.pages(method, 'messages', 10, { channel: id, oldest: start.toFixed(6), limit: 100 })
+          for (const m of page) await add(m, id, 'dm', method)
+        })
+      }
+    }
+    const mentions = async () => {
+      for (const { item } of await this.feed(MENTIONS, start)) {
+        const x = item?.message
+        if (!x?.channel || !x.ts || !item.type)
+          throw new SlackError('API_CHANGED', 'Mention has no message reference or type', 'activity.feed')
+        if (exclude.includes(x.channel)) continue
+        await guard(`mentions ${x.channel}-${x.ts}`, async () => {
+          const m = await this.one(x.channel, x.ts, x.thread_ts)
+          await add(m, x.channel, item.type, x.thread_ts ? 'conversations.replies' : 'conversations.history')
+        })
+      }
+    }
+    const threads = async () => {
+      for (const { item } of await this.feed('thread_v2', start)) {
+        const t = item?.bundle_info?.payload?.thread_entry
+        if (!t?.channel_id || !t.thread_ts)
+          throw new SlackError('API_CHANGED', 'Thread entry has no channel or timestamp', 'activity.feed')
+        if (exclude.includes(t.channel_id)) continue
+        await guard(`threads ${t.channel_id}-${t.thread_ts}`, async () => {
+          for (const m of await this.thread(t.channel_id, t.thread_ts, start))
+            await add(m, t.channel_id, 'thread', 'conversations.replies')
+        })
+      }
+    }
+    for (const [source, read] of Object.entries({ dms, mentions, threads })) {
+      const before = warnings.length
+      await guard(source, read)
+      if (warnings.length === before) covered.push(source)
+    }
+    return { since: utc(start), covered, warnings, items: [...found.values()].sort((a, b) => a.ts - b.ts) }
+  }
+
+  async search(query: string, limit: number): Promise<Json> {
+    const method = 'search.messages'
+    const r = await this.api.call(method, { query, count: limit, sort: 'timestamp', sort_dir: 'desc' })
+    const items: Json[] = []
+    for (const m of rows(r, 'messages.matches', method)) {
+      if (!m.channel?.id) throw new SlackError('API_CHANGED', 'Search result has no channel ID', method)
+      const item = await this.item(m, m.channel.id, 'search', method)
+      items.push({ ...item, permalink: m.permalink || item.permalink })
+    }
+    const total = r.messages.total ?? null
+    if (!items.length && total > 0) throw new SlackError('API_CHANGED', 'Missing search matches', method)
+    return { query, total, items }
+  }
+
+  async wholeThread(channel: string, ts: string): Promise<Json> {
+    const items: Json[] = []
+    for (const m of await this.thread(channel, ts))
+      items.push(await this.item(m, channel, 'thread', 'conversations.replies'))
+    return { items }
+  }
+
+  async history(channel: string, limit: number, start?: number): Promise<Json> {
+    const method = 'conversations.history'
+    const page = await this.api.call(method, { channel, limit, ...(start && { oldest: start.toFixed(6) }) })
+    const items: Json[] = []
+    for (const m of rows(page, 'messages', method).toReversed())
+      items.push(await this.item(m, channel, 'history', method))
+    const more = Boolean(page.has_more || page.response_metadata?.next_cursor)
+    if (!items.length && more) throw new SlackError('API_CHANGED', 'Empty history page with more results', method)
+    return { more, items }
+  }
+}

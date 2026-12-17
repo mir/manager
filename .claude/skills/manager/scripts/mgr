@@ -1,0 +1,44 @@
+#!/bin/sh
+# Keep bootstrap diagnostics usable even when PATH has no Node.
+version=$(node --version 2>/dev/null)
+major=${version%%.*}
+major=${major#v}
+case "$major" in
+  ''|*[!0-9]*) detail='Node.js is missing from PATH or could not start.' ;;
+  *) if [ "$major" -ge 24 ] 2>/dev/null; then
+       script=$0
+       case "$script" in */*) ;; *) script=./$script ;; esac
+       while [ -L "$script" ]; do
+         target=$(readlink "$script") || exit 1
+         case "$target" in
+           /*) script=$target ;;
+           *) script=${script%/*}/$target ;;
+         esac
+       done
+       exec node "${script%/*}/main.ts" "$@"
+     fi
+     detail='This Node.js version is too old.' ;;
+esac
+case "$(/usr/bin/uname -s 2>/dev/null)" in
+  Darwin) fix='Install Node.js 24+ with brew install node or use the macOS installer at https://nodejs.org/. Check PATH.' ;;
+  *) fix='Install Node.js 24+ from https://nodejs.org/ or run nvm install 24 and nvm use 24. Check PATH.' ;;
+esac
+verify='node --version'
+error=$(printf '{"kind":"NODE","detail":"%s","fix":"%s","verify":"%s"}' "$detail" "$fix" "$verify")
+json=no
+for arg do
+  case "$arg" in --json) json=yes ;; --) break ;; esac
+done
+if [ "$1" = --json ]; then shift; fi
+if [ "$1" = slack ]; then
+  case "$2" in
+    setup|activity|search|thread|inbox|history|draft|drafts|post|react|mark-read|mark-activity|doctor) command=$2 ;;
+    *) command=slack ;;
+  esac
+  printf '{"ok":false,"command":"%s","status":"FAILED","error":%s}\n' "$command" "$error"
+elif [ "$json" = yes ]; then
+  printf '{"data":null,"problems":["%s"],"diagnostics":[%s]}\n' "$detail" "$error"
+else
+  printf 'PROBLEM [NODE] %s\nNext: %s\nVerify: %s\n' "$detail" "$fix" "$verify" >&2
+fi
+exit 1

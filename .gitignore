@@ -1,0 +1,13 @@
+# Company settings and plugins stay private. Start from config.example.ts.
+/.claude/skills/manager/config.ts
+/.claude/skills/manager/plugins/
+
+# Local files
+/.scratchpad/
+/CLAUDE.local.md
+/.claude/settings.local.json
+node_modules/
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
