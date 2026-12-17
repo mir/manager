@@ -96,3 +96,7 @@ npm run typecheck
 ```
 
 There are no automated tests, so also run the command you changed. `SKILL.md` has the rules for changing `mgr`.
+
+## License
+
+[MIT](LICENSE)
