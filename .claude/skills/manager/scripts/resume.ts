@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rmdir, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { HOME, WORK, ToolError, line, redact, requireTool, run } from './core.ts'
+import { HOME, WORK, ToolError, line, redact, requireTool, run, within } from './core.ts'
 import { capture, inspect, invalidRex, listed, place, read, rex, rexSessions, uuid, type Pane } from './panes.ts'
 import { config, fileId, locate, sessionFolder, type Session } from './sessions.ts'
 
@@ -85,10 +85,7 @@ async function plan(prefix: string): Promise<Plan> {
     command: [s.agent, s.agent === 'claude' ? '--resume' : 'resume', s.id], open_in: null,
   }
   const { panes, problems } = await read()
-  if (problems.length) {
-    const e = problems[0]
-    throw new ToolError(`A pane cannot be read, so this session may be open there. ${e.message}`, e.fix, e.kind, e.verify)
-  }
+  if (problems.length) throw within('A pane cannot be read, so this session may be open there', problems[0])
   const here = panes.filter(x => x.agent_session === p.session)
   if (here.length > 1) {
     throw new ToolError('Already open in ' + here.map(place).join(' and '), 'Close one. Two agents must never share a session.')

@@ -1,5 +1,5 @@
 import { basename } from 'node:path'
-import { ToolError, line, redact, run } from './core.ts'
+import { ToolError, line, redact, run, within } from './core.ts'
 
 export const uuid = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i
 export type Pane = {
@@ -107,9 +107,8 @@ export async function read(query = '', lines = 0) {
           p.screen = redact(screen).split(/\r?\n/).map(x => x.trimEnd()).filter(Boolean).slice(-lines)
         }
       } catch (error) {
-        if (!(error instanceof ToolError)) throw error
+        problems.push(within(place(p), error))
         p.state = 'unreadable'
-        problems.push(new ToolError(`${line(place(p))}: ${error.message}`, error.fix, error.kind, error.verify))
       }
     }
   }

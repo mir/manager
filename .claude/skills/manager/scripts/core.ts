@@ -1,8 +1,12 @@
 import { execFile } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, resolve } from 'node:path'
+import { basename, delimiter, join, resolve } from 'node:path'
 import { CONFIG_FILE, config, configProblem, type Config } from './settings.ts'
+
+/** Parsed JSON from a service. Check every field before use. */
+export type Json = Record<string, any>
 
 export const HOME = homedir()
 export const WORK = resolve(process.env.MGR_WORK_ROOT || config.workRoot?.replace(/^~(?=\/|$)/, HOME) || resolve(HOME, 'work'))
@@ -26,6 +30,18 @@ export function redact(value: unknown): string {
   let text = String(value ?? '')
   for (const pattern of secrets) text = text.replace(pattern, '[redacted]')
   return text
+}
+
+// Redact a whole public record before either rendering or truncating any field.
+export function clean<T>(data: T): T {
+  if (typeof data === 'string') {
+    return redact(data).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '') as T
+  }
+  if (Array.isArray(data)) return data.map(clean) as T
+  if (data && typeof data === 'object') {
+    return Object.fromEntries(Object.entries(data).map(([k, v]) => [clean(k), clean(v)])) as T
+  }
+  return data
 }
 
 const controls = /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\s]+/gu
@@ -53,7 +69,7 @@ const hosts = new Set([
 ])
 
 export function safeUrl(url: string): string | undefined {
-  const match = /^https:\/\/([\w.-]+)(?:[/?#][\w:/?#\[\]@!$&'()*+,;=.~%-]*)?$/i.exec(url)
+  const match = /^https:\/\/([\w.-]+)(?:[/?#][\w:/?#[\]@!$&'()*+,;=.~%-]*)?$/i.exec(url)
   if (match && hosts.has(match[1].toLowerCase()) && redact(url) === url) return url
 }
 
@@ -85,6 +101,31 @@ export class ToolError extends Error {
     this.kind = line(kind, 64)
     this.verify = line(verify, 300)
   }
+}
+
+/** Say where an expected error happened and keep its fix. Anything else is a bug, so it is thrown again. */
+export function within(where: string, error: unknown): ToolError {
+  if (!(error instanceof ToolError)) throw error
+  return new ToolError(`${where}: ${error.message}`, error.fix, error.kind, error.verify)
+}
+
+/** Read text that will be sent to an agent or a person. what names it in errors, such as "brief". */
+export async function readText(file: string, what: string, min = 1, max = Infinity): Promise<string> {
+  const misuse = (message: string, fix: string) => new ToolError(message, fix, 'USAGE')
+  let text: string
+  try {
+    const data = await readFile(file.startsWith('~/') ? join(HOME, file.slice(2)) : file)
+    text = new TextDecoder('utf-8', { fatal: true }).decode(data).replace(/\r\n?/g, '\n').trim()
+  } catch { throw misuse(`Cannot read the ${what} file`, 'Check the path, permissions and UTF-8 encoding.') }
+  if (!text) throw misuse(`The ${what} file is empty`, `Write the ${what} in it.`)
+  const length = Array.from(text).length
+  if (length < min || length > max) throw misuse(`The ${what} has ${length} characters`, `Use ${min} to ${max} characters.`)
+  const safe = redact(text).split('\n')
+  if (safe.join('\n') !== text) {
+    const at = text.split('\n').findIndex((row, i) => row !== safe[i]) + 1
+    throw misuse(`The ${what} seems to contain a credential near line ${at}`, 'Remove it, or reword the line if it is not one.')
+  }
+  return text
 }
 
 // Call before using a service, so that a missing or broken config is explained instead of failing later.
@@ -148,26 +189,30 @@ function directory(cwd: string): void {
     'CWD', 'ls -d "${MGR_WORK_ROOT:-$HOME/work}"')
 }
 
+/** Explain a GitLab failure from the output of glab or a GraphQL error. Only detail is shown. */
+export function gitlabError(detail: string, output: string, kind = 'GITLAB'): ToolError {
+  const problem = (kind: string, fix: string) => new ToolError(detail, fix, kind, checks.glab)
+  if (/\b401\b|unauthori[sz]ed|unauthenticated|not (?:logged in|authenticated)|invalid.token|glab auth login|authentication required/i.test(output))
+    return problem('AUTH', `Sign in yourself with glab auth login --hostname ${GITLAB}.`)
+  if (/\b403\b|forbidden|insufficient.scope|access denied|permission denied/i.test(output))
+    return problem('FORBIDDEN', 'Check your GitLab project permissions and token scopes with a maintainer.')
+  if (/\b404\b|not found/i.test(output) && !/host not found/i.test(output))
+    return problem('NOT_FOUND', 'Check the GitLab path and access to the project. Private items may appear missing.')
+  if (/\b429\b|rate limit/i.test(output))
+    return problem('RATE_LIMITED', 'GitLab rate limit reached. Wait a minute before retrying reads.')
+  if (/\b5\d\d\b|bad gateway/i.test(output))
+    return problem('SERVER', 'Check the GitLab service and retry reads after recovery.')
+  if (/timeout|timed out|dial tcp|no such host|connect|network|tls|certificate|resolve host|host not found|lookup |x509|econn|enotfound/i.test(output))
+    return problem('NETWORK', `Check your VPN, DNS and TLS trust for ${GITLAB}.`)
+  return problem(kind, `Check your VPN and GitLab sign-in for ${GITLAB}.`)
+}
+
 function failed(name: string, reason: string, stderr: string, kind = 'COMMAND'): ToolError {
   const verify = Object.hasOwn(checks, name) ? checks[name] : name + ' --version'
   const status = name === 'glab' && stderr.match(/\bHTTP\s+([45]\d{2})\b/i)?.[1]
   const detail = name + ' ' + reason + (status ? ' (HTTP ' + status + ')' : '')
   const problem = (kind: string, fix: string) => new ToolError(detail, fix, kind, verify)
-  if (name === 'glab') {
-    if (/\b401\b|unauthori[sz]ed|unauthenticated|not (?:logged in|authenticated)|invalid.token|glab auth login|authentication required/i.test(stderr))
-      return problem('AUTH', `Sign in yourself with glab auth login --hostname ${GITLAB}.`)
-    if (/\b403\b|forbidden|insufficient.scope|access denied|permission denied/i.test(stderr))
-      return problem('FORBIDDEN', 'Check your GitLab project permissions and token scopes with a maintainer.')
-    if (/\b404\b|not found/i.test(stderr) && !/host not found/i.test(stderr))
-      return problem('NOT_FOUND', 'Check the GitLab path and access to the project. Private items may appear missing.')
-    if (/\b429\b|rate limit/i.test(stderr))
-      return problem('RATE_LIMITED', 'GitLab rate limit reached. Wait a minute before retrying reads.')
-    if (/\b5\d\d\b|bad gateway/i.test(stderr))
-      return problem('SERVER', 'Check the GitLab service and retry reads after recovery.')
-    if (/timeout|timed out|dial tcp|no such host|connect|network|tls|certificate|resolve host|host not found|lookup |x509|econn|enotfound/i.test(stderr))
-      return problem('NETWORK', `Check your VPN, DNS and TLS trust for ${GITLAB}.`)
-    return problem(kind, `Check your VPN and GitLab sign-in for ${GITLAB}.`)
-  }
+  if (name === 'glab') return gitlabError(detail, stderr, kind)
   if (name === 'rex') {
     if (/socket|connect|server|dial unix|rex_server/i.test(stderr))
       return problem('SERVER', 'Launch Rex and check that REX_SERVER points to a running Rex server.')

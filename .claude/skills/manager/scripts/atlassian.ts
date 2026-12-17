@@ -2,12 +2,11 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { parseEnv } from 'node:util'
-import { ToolError, WORK, configured, run, which } from './core.ts'
+import { ToolError, WORK, age, configured, iso, line, paragraphs, run, which, type Json } from './core.ts'
 import { config } from './settings.ts'
 
 export const SITE = config.atlassian?.site ?? 'https://example.atlassian.net'
 const TOKEN_HELP = 'Create an API token at https://id.atlassian.com/manage-profile/security/api-tokens and set JIRA_TOKEN privately in your shell. Set JIRA_EMAIL to your Atlassian account email.'
-export type Json = Record<string, any>
 // api is the REST base under SITE. me is the path that identifies the signed-in account.
 export type Product = { name: string, api: string, me: string, verify: string }
 
@@ -88,6 +87,11 @@ export async function connect(product: Product) {
   const me = await get(product.me)
   if (!me.accountId || me.active === false) throw failure(product, 401)
   return get
+}
+
+/** One comment as text. Jira and Confluence name the author and date differently. */
+export function comment(author: Json | undefined, at: string, body: string): string {
+  return `${line(author?.displayName, 80)}, ${age(iso(at))}: ${paragraphs(body, 1200)}`
 }
 
 /** Render Atlassian Document Format, keeping paragraph breaks and inline spacing. */

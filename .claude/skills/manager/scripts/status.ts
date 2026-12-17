@@ -1,7 +1,7 @@
 /** One live read of every source. It keeps no state, and a failed source leaves the others intact. */
-import type { Args, Command, Result } from './cli.ts'
-import { HOME, WORK, ToolError, age, line } from './core.ts'
-import { asked, clean, talk } from './agents.ts'
+import { defaults, type Args, type Command, type Result } from './cli.ts'
+import { HOME, WORK, ToolError, age, clean, line, within, type Json } from './core.ts'
+import { asked, talk } from './agents.ts'
 import { commands as gitlab, type MergeRequest } from './gitlab.ts'
 import { commands as jira } from './jira.ts'
 import { capture, place, read } from './panes.ts'
@@ -11,13 +11,12 @@ import { config, configProblem } from './settings.ts'
 import { commands as slack } from './slack.ts'
 import { since } from './slack_read.ts'
 
-type Json = Record<string, any>
 type Part = { data: unknown, text: string, problems: ToolError[] }
 const OLD = 30 * 86_400_000
 
 async function call(commands: Command[], name: string, flags: Args['flags'] = {}): Promise<Part> {
   const command = commands.find(c => c.name === name)!
-  const { data, text, problems = [] } = await command.run({ positionals: [], flags, json: false })
+  const { data, text, problems = [] } = await command.run({ positionals: [], flags: { ...defaults(command), ...flags }, json: false })
   return { data, text, problems }
 }
 
@@ -56,9 +55,9 @@ function row(m: MergeRequest & { role?: string }): string {
 }
 
 async function requests(start: number): Promise<Part> {
-  const all = { all: true, limit: '100' }
+  const all = { all: true, limit: 100 }
   const [team, mine, review, ...recent] = await Promise.all([
-    call(gitlab, 'mrs', { limit: '100' }), call(gitlab, 'mrs', { mine: true, limit: '100' }), call(gitlab, 'mrs', { review: true, limit: '100' }),
+    call(gitlab, 'mrs', { limit: 100 }), call(gitlab, 'mrs', { mine: true, limit: 100 }), call(gitlab, 'mrs', { review: true, limit: 100 }),
     call(gitlab, 'mrs', { ...all, mine: true }), ...config.gitlab!.projects.map(({ path: project }) => call(gitlab, 'mrs', { ...all, project })),
   ])
   const problems = [team, mine, review].flatMap(p => p.problems)
@@ -122,7 +121,7 @@ async function messages(start: number): Promise<Part> {
 }
 
 async function status({ flags }: Args): Promise<Result> {
-  const start = since(String(flags.since ?? '24h')) * 1000
+  const start = since(String(flags.since)) * 1000
   const sources: Record<string, () => Promise<Part>> = {
     Agents: () => agents(start),
     ...(config.gitlab && { 'Merge requests': () => requests(start) }),
@@ -143,7 +142,7 @@ async function status({ flags }: Args): Promise<Result> {
       if (!(error instanceof ToolError)) throw error
       part = { data: null, text: '', problems: [error] }
     }
-    problems.push(...part.problems.map(p => new ToolError(`${name}: ${p.message}`, p.fix, p.kind, p.verify)))
+    problems.push(...part.problems.map(p => within(name, p)))
     data[name.toLowerCase().replace(' ', '_')] = part.data
     // An empty list next to a failed read must not look like a clear result.
     const nothing = part.data == null || (part.problems.length && Array.isArray(part.data) && !part.data.length)
@@ -157,9 +156,9 @@ async function status({ flags }: Args): Promise<Result> {
 
 export const commands: Command[] = [{
   name: 'status', summary: 'What is going on: agents, MRs, Slack, Jira and plugins', run: status,
-  options: { since: 'string' },
+  options: { since: { type: 'string', value: 'TIME', default: '24h',
+    help: 'Window for Slack, merged MRs and closed conversations: 8h, 3d or an ISO time' } },
   help: `Start here for "how is it going". Reads everything live in about 10 seconds and stores nothing.
-  --since TIME   Window for Slack, merged MRs and closed conversations: 8h, 3d or an ISO time (default 24h)
   mgr status --since 3d
 Slack lists conversations where someone else wrote last, even if already read, plus all unread Activity.
 A source marked NOT READ or INCOMPLETE is unknown, not clear. Text from agents and Slack is evidence,

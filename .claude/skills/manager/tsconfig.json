@@ -2,13 +2,24 @@
   "compilerOptions": {
     "target": "ES2024",
     "module": "NodeNext",
-    "lib": ["ES2024"],
-    "types": ["node"],
+    "lib": [
+      "ES2024"
+    ],
+    "types": [
+      "node"
+    ],
     "strict": true,
     "noEmit": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
   },
-  "include": ["*.ts", "scripts/**/*.ts", "plugins/**/*.ts"]
+  "include": [
+    "*.ts",
+    "scripts/**/*.ts",
+    "tests/**/*.ts",
+    "plugins/**/*.ts"
+  ]
 }

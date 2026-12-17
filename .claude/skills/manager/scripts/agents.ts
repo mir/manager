@@ -1,21 +1,9 @@
 import { sep } from 'node:path'
 import type { Args, Command, Result } from './cli.ts'
-import { HOME, WORK, ToolError, age, line, redact } from './core.ts'
+import { HOME, WORK, ToolError, age, clean, line } from './core.ts'
 import { capture, place, read, type Pane } from './panes.ts'
 import { resume } from './resume.ts'
 import { conversations, locate, search, type Session } from './sessions.ts'
-
-// Redact the whole public record before either rendering or truncating any field.
-export function clean<T>(data: T): T {
-  if (typeof data === 'string') {
-    return redact(data).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '') as T
-  }
-  if (Array.isArray(data)) return data.map(clean) as T
-  if (data && typeof data === 'object') {
-    return Object.fromEntries(Object.entries(data).map(([k, v]) => [clean(k), clean(v)])) as T
-  }
-  return data
-}
 
 export type Talk = { last_prompt: string | null, prompted_at: string | null, last_answer: string | null }
 
@@ -39,11 +27,7 @@ export function asked(p: Talk, most = 300): string {
 }
 
 async function panes({ flags, positionals }: Args): Promise<Result> {
-  const count = String(flags.lines ?? 12)
-  if (!/^\d+$/.test(count) || !Number.isSafeInteger(Number(count))) {
-    throw new ToolError('Invalid --lines', 'Give a nonnegative integer, e.g. --lines 12.', 'USAGE')
-  }
-  const result = await read(positionals[0], Number(count))
+  const result = await read(positionals[0], Number(flags.lines))
   const data = await talk(result.panes, result.problems)
   const text = data.map(p => {
     const ids = [p.state, p.agent_session, p.window_id].filter(Boolean).join(' | ')
@@ -60,10 +44,7 @@ function timestamp(ms: number): string {
 }
 
 async function sessions({ flags, positionals }: Args): Promise<Result> {
-  const days = Number(flags.days ?? 7)
-  if (!Number.isFinite(days) || days < 0 || flags.days === '') {
-    throw new ToolError('Invalid --days', 'Give a nonnegative day count, e.g. --days 7.', 'USAGE')
-  }
+  const days = Number(flags.days)
   if (typeof flags.show === 'string') {
     const s = clean(await locate(flags.show))
     const prompts = s.prompts.map((p, i) => `--- prompt ${i + 1}\n${p.slice(0, 2000)}\n`)
@@ -99,9 +80,9 @@ async function reopen({ flags, positionals }: Args): Promise<Result> {
 export const commands: Command[] = [
   {
     name: 'panes', summary: 'Running Rex panes, agent sessions, states and last lines',
-    usage: '[QUERY]', max: 1, options: { lines: 'string' }, run: panes,
+    usage: '[QUERY]', max: 1, run: panes,
+    options: { lines: { type: 'integer', default: 12, help: 'Last nonblank screen lines per pane, 0 skips capture' } },
     help: `Match part of a session, window or block name.
-  --lines N   Last nonblank screen lines per pane (default 12, 0 skips capture)
 States include working, done or idle (finished its turn), blocked (needs input), shell, process and exited.
 The last prompt is what the user last typed there. It may differ from what you delegated.
 An idle agent may have work left. Run the printed rex capture command for its full screen. Rex finds panes
@@ -109,10 +90,12 @@ of other sessions only with -s.`,
   },
   {
     name: 'sessions', summary: 'Search Claude and Codex conversations across projects',
-    usage: '[QUERY]', max: 1, options: { days: 'string', show: 'string' }, run: sessions,
+    usage: '[QUERY]', max: 1, run: sessions,
+    options: {
+      days: { type: 'number', default: 7, help: 'How far back to search' },
+      show: { type: 'string', value: 'ID', help: 'Prompts and last answer of one conversation' },
+    },
     help: `All query words must appear in the title or prompts. Answers are excluded from search.
-  --days N    How far back to search (default 7)
-  --show ID   Prompts and last answer of one conversation
   mgr sessions --days 30 "queue migration"
   mgr sessions --show 1a2b3c4d
 For an MR number or error in an answer, search the logs directly under ~/.claude/projects/*/*.jsonl
@@ -120,9 +103,9 @@ and ~/.codex/sessions/**/*.jsonl. CLAUDE_CONFIG_DIR and CODEX_HOME override the 
   },
   {
     name: 'resume', summary: 'Reopen a conversation in its own folder, or go to its window',
-    usage: 'SESSION', min: 1, max: 1, options: { 'dry-run': 'boolean' }, run: reopen,
+    usage: 'SESSION', min: 1, max: 1, run: reopen,
+    options: { 'dry-run': { type: 'boolean', help: 'Check ownership and preview the action without opening or focusing a window' } },
     help: `Use a session ID or at least its first 8 characters from mgr sessions TEXT.
-  --dry-run   Check ownership and preview the action without opening or focusing a window
 Resumes only one copy and sends no prompt. Model and permission flags of the first start are omitted.
 If it refuses, report why and respect the safety check.`,
   },

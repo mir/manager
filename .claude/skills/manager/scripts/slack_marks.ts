@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
-import { type Json, Slack, SlackError, TEAM, message, rows } from './slack_client.ts'
+import type { Json } from './core.ts'
+import { SlackError, TEAM } from './slack_base.ts'
+import { Slack, message, rows } from './slack_client.ts'
 import { Reader, checkLink, stamp } from './slack_read.ts'
 
 export async function react(ref: string, emoji: string, api = new Slack(['reactions.add'])): Promise<Json> {

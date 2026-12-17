@@ -92,10 +92,10 @@ From `.claude/skills/manager`:
 
 ```sh
 npm install
-npm run typecheck
+npm run check   # TypeScript 7, oxlint and the tests
 ```
 
-There are no automated tests, so also run the command you changed. `SKILL.md` has the rules for changing `mgr`.
+The tests use no network, so also run the command you changed. `SKILL.md` has the rules for changing `mgr`.
 
 ## License
 

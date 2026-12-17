@@ -5,8 +5,9 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { HOME, redact } from './core.ts'
-import { type Json, Slack, SlackError, TEAM, target, utc } from './slack_client.ts'
+import { HOME, readText, redact, type Json } from './core.ts'
+import { SlackError, TEAM, utc } from './slack_base.ts'
+import { Slack, target } from './slack_client.ts'
 import { Reader, checkLink, stamp } from './slack_read.ts'
 
 const STATE = join(HOME, '.local/share/slack-review/state.json')
@@ -96,19 +97,8 @@ export function drafts(path = STATE): Promise<Json> {
   return locked(path, async state => ({ items: state.pending_drafts }))
 }
 
-function checkText(text: string): void {
-  if (!text) throw new SlackError('USAGE', 'The text file is empty')
-  if (redact(text) !== text)
-    throw new SlackError('USAGE', 'The reply appears to contain credentials. Remove them and prepare a fresh draft')
-}
-
 export async function draft(ref: string, file: string, api = new Slack(), path = STATE): Promise<Json> {
-  let text: string
-  try {
-    const data = readFileSync(file.startsWith('~/') ? join(HOME, file.slice(2)) : file)
-    text = new TextDecoder('utf-8', { fatal: true }).decode(data).trim()
-  } catch { throw new SlackError('USAGE', 'Cannot read the reply. Check the file path, permissions and UTF-8 encoding') }
-  checkText(text)
+  const text = await readText(file, 'reply')
   return locked(path, async state => {
     const old = /^D\d+$/.test(ref) ? pending(state, ref) : undefined
     const [channel, ts] = target(old?.thread || ref)
@@ -144,7 +134,8 @@ export async function post(id: string, version: string, api = new Slack(['chat.p
   return locked(path, async state => {
     const d = pending(state, id)
     if (String(d.version) !== version) throw new SlackError('USAGE', `Draft ${id} is version ${d.version}. Get fresh approval`)
-    checkText(d.text)
+    if (redact(d.text) !== d.text)
+      throw new SlackError('USAGE', 'The reply appears to contain credentials. Remove them and prepare a fresh draft')
     if (!/^[CDG][A-Z0-9]+-\d{10}\.\d{6}$/.test(d.thread)) throw localError('Invalid draft thread')
     const [channel, ts] = target(d.thread)
     checkAccount(await api.init(), d)

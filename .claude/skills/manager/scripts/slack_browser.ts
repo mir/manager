@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import http from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { HOME } from './core.ts'
-import { type Json, SlackError, TEAM } from './slack_client.ts'
+import { HOME, type Json } from './core.ts'
+import { SlackError, TEAM } from './slack_base.ts'
 
 const profile = join(HOME, 'Library/Application Support/Slack Agents')
 const endpoint = join(profile, 'DevToolsActivePort')

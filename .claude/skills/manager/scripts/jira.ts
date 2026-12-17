@@ -1,7 +1,7 @@
 /** Read-only Jira Cloud client for the team's site. */
 import type { Args, Command, Result } from './cli.ts'
-import { SITE, adf, connect, invalid as malformed, type Json, type Product } from './atlassian.ts'
-import { ToolError, age, iso, line, paragraphs } from './core.ts'
+import { SITE, adf, comment, connect, invalid as malformed, type Product } from './atlassian.ts'
+import { ToolError, age, iso, line, paragraphs, within, type Json } from './core.ts'
 import { naming } from './gitlab.ts'
 import { config } from './settings.ts'
 
@@ -12,7 +12,9 @@ const FIELDS = 'summary,status,assignee,updated'
 const KEY = /^[A-Za-z][A-Za-z0-9]+-\d+$/
 type Ticket = {
   key: string, title: string, status: string, assignee: string, updated_at: string, url: string,
-  description: string, comments: string[], mrs: string[]
+  description: string, comments: string[],
+  /** null when no GitLab project is configured, so nothing was checked. */
+  mrs: string[] | null
 }
 
 function invalid(): never {
@@ -26,7 +28,7 @@ function ticket(issue: Json): Ticket {
   return {
     key: issue.key, title: line(f.summary, 160), status: line(f.status.name),
     assignee: line(f.assignee?.displayName || 'unassigned', 80), updated_at: iso(f.updated),
-    url: `${SITE}/browse/${issue.key}`, description: paragraphs(adf(f.description)), comments: [], mrs: [],
+    url: `${SITE}/browse/${issue.key}`, description: paragraphs(adf(f.description)), comments: [], mrs: null,
   }
 }
 
@@ -44,17 +46,14 @@ async function jira({ positionals }: Args): Promise<Result> {
     try {
       const { comments } = await get(path + '/comment', { maxResults: '10', orderBy: '-created' })
       if (!Array.isArray(comments)) invalid()
-      for (const comment of comments.slice(0, 10)) {
-        if (!Number.isFinite(Date.parse(comment?.created))) invalid()
-        data.comments.push(`${line(comment.author?.displayName, 80)}, ${age(iso(comment.created))}: ${paragraphs(adf(comment.body), 1200)}`)
+      for (const c of comments.slice(0, 10)) {
+        if (!Number.isFinite(Date.parse(c?.created))) invalid()
+        data.comments.push(comment(c.author, c.created, adf(c.body)))
       }
-    } catch (e) {
-      if (!(e instanceof ToolError)) throw e
-      problems.push(new ToolError('Comments: ' + e.message, e.fix, e.kind, e.verify))
-    }
+    } catch (e) { problems.push(within('Comments', e)) }
     const before = problems.length
     data.mrs = await naming(data.key, problems)
-    const mrs = data.mrs.length ? data.mrs.join('\n') : problems.length > before ? 'unknown' : 'none'
+    const mrs = !data.mrs ? 'Not checked, because config.ts lists no GitLab project' : data.mrs.length ? data.mrs.join('\n') : problems.length > before ? 'unknown' : 'none'
     const text = [brief(data) + '\n' + (data.description || 'No description'), 'MRs that name it\n' + mrs,
       'Comments, newest first', ...data.comments].join('\n\n')
     return { data, text, problems }

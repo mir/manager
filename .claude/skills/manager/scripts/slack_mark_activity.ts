@@ -2,8 +2,10 @@ import { closeSync, constants, mkdirSync, openSync, readFileSync, writeFileSync 
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
+import type { Json } from './core.ts'
 import { Activity, badge, place, unread, unmarkable } from './slack_activity.ts'
-import { type Json, Slack, SlackError, STATE, message } from './slack_client.ts'
+import { STATE, SlackError } from './slack_base.ts'
+import { Slack, message } from './slack_client.ts'
 import { previewCode, readCursor, signature } from './slack_marks.ts'
 import { checkLink } from './slack_read.ts'
 
@@ -92,13 +94,13 @@ async function activityPlan(refs: string[], api: Slack, dir: string): Promise<Pl
       if (!chosen.has(k) && q.channel === channel && (q.thread === thread || q.ts === thread))
         others.push([k, other.feed_ts])
     }
-    if (others.length) item.sameThreadNotSelected = others.sort().map(([k]) => k)
+    if (others.length) item.sameThreadNotSelected = others.sort(([a], [b]) => a.localeCompare(b)).map(([k]) => k)
     if (row.item.type === 'thread_v2' && covers.some(m => Number(m.ts) > Number(p.latest)))
       problems.push(`${key}: a newer reply exists that Activity does not show yet. Preview again in a moment`)
     signed.push([key, row.feed_ts, p, others, covers.map(signature)])
   }
   const known = proven(dir)
-  const untested = [...new Set([...chosen.values()].map(r => r.item.type))].filter(t => !known.has(t))
+  const untested = [...new Set<string>([...chosen.values()].map(r => r.item.type))].filter(t => !known.has(t))
   if (chosen.size > 1 && untested.length)
     problems.push(`First mark and verify one item per type before a batch. Still needed for ${untested.sort().join(', ')}`)
   const code = problems.length ? undefined : previewCode(api, signed.sort(([a], [b]) => a.localeCompare(b)))

@@ -40,6 +40,6 @@ Use `mgr slack` first for every Slack task. See `mgr slack --help`. Slack uses a
 
 ## Changing mgr
 
-Keep commands and their help together in typed modules under `scripts/`. Share diagnostics, redaction and subprocesses in `core.ts` and routing in `cli.ts`. Keep company names, hosts and IDs out of tracked files: settings go in `config.ts`, company-only commands in a plugin. When a setting is added, describe it in `config.example.ts`. Read live. Keep remote changes behind a preview or explicit confirmation.
+Keep commands and their help together in typed modules under `scripts/`. Share diagnostics, redaction and subprocesses in `core.ts` and routing in `cli.ts`. Declare limits, defaults and help of options in `options`: the parser checks them and `--help` lists them, so don't repeat them in `help` or `run`. Keep company names, hosts and IDs out of tracked files: settings go in `config.ts`, company-only commands in a plugin. When a setting is added, describe it in `config.example.ts`. Read live. Keep remote changes behind a preview or explicit confirmation.
 
-There are no automated tests. After a change, run `npm install` once and `npm run typecheck` from this folder, then `mgr --help` and the changed command.
+After a change, run `npm install` once and `npm run check` from this folder. It runs the type checker, the linter and the tests in `tests/`, which use no network. They don't cover the services, so also run the changed command.

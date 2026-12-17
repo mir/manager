@@ -1,6 +1,8 @@
 // The badge and the unread feed are independent. Both must agree before reporting a clear Activity tab.
 import { isDeepStrictEqual } from 'node:util'
-import { type Json, type Slack, SlackError, rows } from './slack_client.ts'
+import type { Json } from './core.ts'
+import { SlackError } from './slack_base.ts'
+import { type Slack, rows } from './slack_client.ts'
 import { COUNTS, FEED, Reader, stamp } from './slack_read.ts'
 
 const MENTIONS = new Set(['at_user', 'at_user_group', 'at_channel', 'at_everyone', 'keyword'])
@@ -36,26 +38,9 @@ async function counters(api: Slack): Promise<Counts> {
 }
 
 async function feed(api: Slack, types: string[]): Promise<Feed> {
-  const found: Json[] = [], warnings: string[] = []
-  const seen = new Set<string>()
-  let cursor = ''
-  for (let n = 0; n < PAGES; n++) {
-    const r = await api.call('activity.feed', {
-      ...FEED, types: types.join(','), unread_only: true, ...(cursor && { cursor }),
-    })
-    found.push(...rows(r, 'items', 'activity.feed'))
-    cursor = r.response_metadata?.next_cursor || ''
-    if (!cursor || typeof cursor !== 'string') {
-      if (r.has_more || cursor) warnings.push('feed: more unread items exist, but Slack gave no next page')
-      return { found, warnings }
-    }
-    if (seen.has(cursor)) {
-      warnings.push('feed: Slack repeated a page, so the list may be incomplete')
-      return { found, warnings }
-    }
-    seen.add(cursor)
-  }
-  warnings.push(`feed: more than ${PAGES} pages of unread items. Only the newest are listed`)
+  const warnings: string[] = []
+  const found = await new Reader(api).pages('activity.feed', 'items', PAGES, { ...FEED, types: types.join(','), unread_only: true },
+    { incomplete: why => warnings.push('feed: ' + why) })
   return { found, warnings }
 }
 

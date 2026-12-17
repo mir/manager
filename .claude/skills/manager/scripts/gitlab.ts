@@ -1,6 +1,8 @@
 /** Read-only GitLab queries. A failed project or deployment lookup leaves other results intact. */
 import type { Args, Command, Result } from './cli.ts'
-import { GITLAB as HOST, ToolError, age, configured, iso, line, matches, paragraphs, requireTool, run, safeUrl } from './core.ts'
+import {
+  GITLAB as HOST, ToolError, age, configured, gitlabError, iso, line, matches, paragraphs, requireTool, run, safeUrl, within, type Json,
+} from './core.ts'
 import { config } from './settings.ts'
 
 const PROJECTS = config.gitlab?.projects ?? []
@@ -12,7 +14,6 @@ const FIELDS = `iid title draft state webUrl sourceBranch targetBranch updatedAt
   mergeCommitSha diffHeadSha author{name username} labels{nodes{title}} headPipeline{status path} project{fullPath}
   reviewers{nodes{username mergeRequestInteraction{reviewState}}}`
 
-type Json = Record<string, any>
 export type MergeRequest = ReturnType<typeof mergeRequest>
 type Release = {
   pipelines: string[]
@@ -21,16 +22,13 @@ type Release = {
   unknown: string | null
 }
 
+// GraphQL reports errors with HTTP 200, so glab itself does not fail.
 function failure(reason: string): ToolError {
-  if (/401|unauthenticated|unauthorized|not logged in|authentication required|auth login|invalid.token/i.test(reason))
-    return new ToolError('GitLab login required', `Run glab auth login --hostname ${HOST} in your terminal.`, 'AUTH', STATUS)
-  if (/403|forbidden|permission denied|access denied/i.test(reason))
-    return new ToolError('GitLab denied access (403)', 'Check your account and ask the project owner for read access.', 'FORBIDDEN', STATUS)
-  if (/404|not found/i.test(reason))
-    return new ToolError('GitLab project or MR missing or private', 'Check the project path, MR number and account access.', 'NOT_FOUND', STATUS)
-  if (/429|rate limit/i.test(reason))
-    return new ToolError('GitLab rate limit reached', 'Retry in a minute.', 'RATE_LIMITED')
-  return new ToolError('GitLab API request failed', `Check the VPN and your glab login for ${HOST}.`, 'GITLAB', STATUS)
+  return gitlabError('GitLab refused the request', reason)
+}
+
+function missing(): ToolError {
+  return gitlabError('GitLab project or MR missing or private', '404')
 }
 
 function invalid(): never {
@@ -70,7 +68,7 @@ async function graphql(root: string, selection: string, problems: ToolError[]): 
     if (!result) throw error
     problems.push(error)
   }
-  if (result === null) throw failure(user ? '401' : '404')
+  if (result === null) throw user ? gitlabError('GitLab login required', '401') : missing()
   return result ?? invalid()
 }
 
@@ -106,11 +104,6 @@ function mergeRequest(m: Json) {
   }
 }
 
-function problem(where: string, error: unknown): ToolError {
-  if (!(error instanceof ToolError)) throw error
-  return new ToolError(`${where}: ${error.message}`, error.fix, error.kind, error.verify)
-}
-
 async function list(root: string, name: string, all: boolean, problems: ToolError[]): Promise<MergeRequest[]> {
   const selection = `${name}(first:100, sort:UPDATED_DESC${all ? '' : ', state:opened'}){ count nodes{ ${FIELDS} } }`
   try {
@@ -120,7 +113,7 @@ async function list(root: string, name: string, all: boolean, problems: ToolErro
         'Narrow the project or use glab to page through older results.', 'LIMIT'))
     return rows(page?.nodes).map(mergeRequest)
   } catch (e) {
-    problems.push(problem(root, e))
+    problems.push(within(root, e))
     return []
   }
 }
@@ -134,9 +127,7 @@ function brief(m: MergeRequest): string {
 
 async function mrs({ positionals, flags }: Args): Promise<Result> {
   configured('gitlab')
-  const limit = Number(flags.limit ?? 30)
-  if (!/^\d+$/.test(String(flags.limit ?? 30)) || !Number.isSafeInteger(limit) || limit < 1)
-    throw new ToolError('Invalid --limit', 'Use a positive integer.', 'USAGE')
+  const limit = Number(flags.limit)
   const problems: ToolError[] = []
   const project = String(flags.project ?? '')
   const mine = flags.mine ? 'authoredMergeRequests' : flags.review ? 'reviewRequestedMergeRequests' : undefined
@@ -169,7 +160,7 @@ async function release(m: MergeRequest, problems: ToolError[]): Promise<Release>
     const runs = await rest(`${base}/pipelines?sha=${encodeURIComponent(m.merge_commit)}&per_page=5`)
     out.pipelines = runs.map(p => `${line(p.status)} ${safeUrl(line(p.web_url, 2048)) ?? ''}`)
   } catch (e) {
-    problems.push(problem('pipelines', e))
+    problems.push(within('pipelines', e))
   }
   try {
     const deployments = await rest(`${base}/deployments?order_by=updated_at&sort=desc&per_page=100&updated_after=${since}`)
@@ -188,7 +179,7 @@ async function release(m: MergeRequest, problems: ToolError[]): Promise<Release>
       out.environments[name] = `${line(d.status)} ${age(at)}`
     }
   } catch (e) {
-    const error = problem('deployments', e)
+    const error = within('deployments', e)
     problems.push(error)
     out.unknown = error.kind === 'FORBIDDEN' ? 'deployments are not readable with this account' : 'deployment lookup incomplete'
   }
@@ -204,7 +195,7 @@ async function mr({ positionals: [ref] }: Args): Promise<Result> {
   const problems: ToolError[] = []
   const found = await graphql(`project(fullPath:"${path}")`, 
     `mergeRequest(iid:"${match[2]}"){ ${FIELDS} notes(filter:ONLY_COMMENTS, last:5){nodes{body createdAt author{name}}} }`, problems)
-  if (!found.mergeRequest) throw failure('404')
+  if (!found.mergeRequest) throw missing()
   const m = mergeRequest(found.mergeRequest)
   const after = m.merged_at ? await release(m, problems) : null
   const lines = [brief(m), `    ${m.branch} -> ${m.target}`, `    pipeline ${m.pipeline_url ?? 'unknown'}`]
@@ -224,14 +215,15 @@ async function mr({ positionals: [ref] }: Args): Promise<Result> {
   return { data: { mr: m, after_merge: after, comments }, text: lines.join('\n'), problems }
 }
 
-/** GitLab searches titles and descriptions, so branch-only references cannot be discovered. */
-export async function naming(key: string, problems: ToolError[]): Promise<string[]> {
+/** GitLab searches titles and descriptions, so branch-only references cannot be discovered. null means nothing to search. */
+export async function naming(key: string, problems: ToolError[]): Promise<string[] | null> {
+  if (!TEAM.size) return null
   const out: string[] = []
   const pattern = new RegExp(`(?<![A-Za-z0-9])${key}(?!\\d)`, 'i')
   try {
     requireTool('glab')
   } catch (e) {
-    problems.push(problem('linked MRs', e))
+    problems.push(within('linked MRs', e))
     return out
   }
   for (const path of TEAM.keys()) {
@@ -245,7 +237,7 @@ export async function naming(key: string, problems: ToolError[]): Promise<string
         out.push(`${path}!${line(m.iid)}  ${line(m.state)}  ${line(m.title, 120)}  (${age(timestamp(m.updated_at))}${where})`)
       }
     } catch (e) {
-      problems.push(problem(path, e))
+      problems.push(within(path, e))
     }
   }
   return out
@@ -254,13 +246,14 @@ export async function naming(key: string, problems: ToolError[]): Promise<string
 export const commands: Command[] = [
   {
     name: 'mrs', summary: 'Open merge requests for the team or your account', usage: '[QUERY]', max: 1, run: mrs,
-    options: { review: 'boolean', mine: 'boolean', project: 'string', all: 'boolean', limit: 'string' },
+    options: {
+      review: { type: 'boolean', help: 'MRs requesting your review across projects' },
+      mine: { type: 'boolean', help: 'Your MRs across projects' },
+      project: { type: 'string', value: 'PROJECT', help: 'group/project, or the last part of a configured one' },
+      all: { type: 'boolean', help: 'Include merged and closed MRs' },
+      limit: { type: 'integer', min: 1, default: 30, help: 'Show up to N matches' },
+    },
     help: `All query words must match. Defaults to the projects in config.ts: ${NAMES.join(', ') || 'none yet'}.
-  --review            MRs requesting your review across projects
-  --mine              Your MRs across projects
-  --project PROJECT   group/project, or the last part of a configured one
-  --all               Include merged and closed MRs
-  --limit N           Show up to N matches (default 30)
   mgr mrs --review
   mgr mrs --all APP-123`,
   },

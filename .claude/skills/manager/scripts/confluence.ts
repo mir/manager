@@ -1,7 +1,7 @@
 /** Read-only Confluence Cloud search and page reader for the team's site. */
 import type { Args, Command, Result } from './cli.ts'
-import { SITE, adf, connect, invalid as malformed, type Json, type Product } from './atlassian.ts'
-import { ToolError, age, iso, line, paragraphs } from './core.ts'
+import { SITE, adf, comment, connect, invalid as malformed, type Product } from './atlassian.ts'
+import { ToolError, age, iso, line, paragraphs, within, type Json } from './core.ts'
 
 const WIKI = SITE + '/wiki'
 const CONFLUENCE: Product = { name: 'Confluence', api: 'wiki/rest/api', me: 'user/current', verify: 'mgr confluence --help' }
@@ -77,11 +77,8 @@ async function page(id: string): Promise<Result> {
     if (results.some(c => !Number.isFinite(Date.parse(c?.history?.createdDate)))) invalid()
     results.sort((a, b) => Date.parse(b.history.createdDate) - Date.parse(a.history.createdDate))
     for (const c of results.slice(0, 10))
-      comments.push(`${line(c.history.createdBy?.displayName, 80)}, ${age(iso(c.history.createdDate))}: ${paragraphs(body(c), 1200)}`)
-  } catch (e) {
-    if (!(e instanceof ToolError)) throw e
-    problems.push(new ToolError('Comments: ' + e.message, e.fix, e.kind, e.verify))
-  }
+      comments.push(comment(c.history.createdBy, c.history.createdDate, body(c)))
+  } catch (e) { problems.push(within('Comments', e)) }
   const text = paragraphs(full, PAGE_LENGTH)
   if (text.endsWith(' …'))
     problems.push(new ToolError('The page is longer than shown', 'Open the page link for the rest.', 'LIMIT'))
@@ -102,8 +99,7 @@ async function confluence({ positionals, flags }: Args): Promise<Result> {
   const query = positionals.join(' ').trim()
   const id = pageId(query)
   if (id) return page(id)
-  const limit = Number(flags.limit ?? 10)
-  if (!Number.isInteger(limit) || limit < 1 || limit > 50) misuse('--limit must be from 1 to 50', 'Choose a smaller number.')
+  const limit = Number(flags.limit)
   const quote = (s: string) => `"${s.replace(/["\\]/g, '\\$&')}"`
   const cql = [`siteSearch ~ ${quote(query)}`, 'type in (page, blogpost)',
     ...(flags.space ? [`space = ${quote(String(flags.space))}`] : []),
@@ -120,12 +116,16 @@ async function confluence({ positionals, flags }: Args): Promise<Result> {
 
 export const commands: Command[] = [{
   name: 'confluence', summary: 'Search Confluence or read one page', usage: 'QUERY|PAGE', min: 1, max: Infinity, run: confluence,
-  options: { space: 'string', mine: 'boolean', recent: 'boolean', limit: 'string' },
+  options: {
+    space: { type: 'string', value: 'KEY', help: 'Only one space' },
+    mine: { type: 'boolean', help: 'Only pages you contributed to' },
+    recent: { type: 'boolean', help: 'Newest edit first' },
+    limit: { type: 'integer', min: 1, max: 50, default: 10, help: 'Show up to N matches' },
+  },
   help: `  mgr confluence laptop setup              Best matches across all spaces you can read
-  mgr confluence roadmap --space TEAM      Only one space, by its key
-  mgr confluence planning --mine --recent  Pages you contributed to, newest edit first
+  mgr confluence roadmap --space TEAM
+  mgr confluence planning --mine --recent
   mgr confluence PAGE                      Text and newest 10 comments, from a page link or ID
-  --limit N                                Show up to N matches (default 10, at most 50)
 Uses the same Atlassian sign-in as mgr jira. See mgr jira --help for its setup.
 This command only reads. Images, attachments and macro output are not shown.`,
 }]

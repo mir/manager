@@ -1,6 +1,7 @@
 // Reads never change a conversation's read position.
-import { redact } from './core.ts'
-import { type Json, type Slack, SlackError, rows, utc } from './slack_client.ts'
+import { redact, type Json } from './core.ts'
+import { SlackError, utc } from './slack_base.ts'
+import { type Slack, rows } from './slack_client.ts'
 
 export const MENTIONS = 'at_user,unjoined_channel_mention,at_user_group,at_channel,at_everyone,keyword'
 export const FEED = { limit: 50, mode: 'chrono_v1', archive_only: false, priority_only: false, is_activity_inbox: true }
@@ -89,8 +90,9 @@ export class Reader {
     }
   }
 
-  async pages(method: string, field: string, most: number, params: Json,
-              stop?: (page: Json[]) => boolean): Promise<Json[]> {
+  // An incomplete list is an error, unless the caller passes incomplete to get the partial list and the reason.
+  async pages(method: string, field: string, most: number, params: Json, { stop, incomplete }:
+              { stop?: (page: Json[]) => boolean, incomplete?: (why: string) => void } = {}): Promise<Json[]> {
     const out: Json[] = []
     const seen = new Set<string>()
     let cursor = ''
@@ -100,9 +102,18 @@ export class Reader {
       out.push(...page)
       cursor = r.response_metadata?.next_cursor || ''
       if (stop?.(page) || (!cursor && !r.has_more)) return out
-      if (!cursor || typeof cursor !== 'string' || seen.has(cursor))
+      if (!cursor || typeof cursor !== 'string' || seen.has(cursor)) {
+        if (incomplete) {
+          incomplete(seen.has(cursor) ? 'Slack repeated a page, so the list may be incomplete' : 'more unread items exist, but Slack gave no next page')
+          return out
+        }
         throw new SlackError('API_CHANGED', 'More results exist, but no usable next_cursor', method)
+      }
       seen.add(cursor)
+    }
+    if (incomplete) {
+      incomplete(`more than ${most} pages of unread items. Only the newest are listed`)
+      return out
     }
     throw new SlackError('USAGE', `Too much history (over ${most} pages). Use a later --since or read in Slack`, method)
   }
@@ -110,7 +121,7 @@ export class Reader {
   async feed(types: string, start: number): Promise<Json[]> {
     const method = 'activity.feed'
     const found = await this.pages(method, 'items', 10, { ...FEED, types, unread_only: false },
-      page => page.length > 0 && stamp(page.at(-1)?.feed_ts, method) < start)
+      { stop: page => page.length > 0 && stamp(page.at(-1)?.feed_ts, method) < start })
     if (!found.length)
       throw new SlackError('API_CHANGED', `The feed returned no rows at all for ${types.split(',')[0]}`, method)
     return found.filter(r => stamp(r.feed_ts, method) >= start)

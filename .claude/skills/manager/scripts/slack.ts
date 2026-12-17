@@ -1,10 +1,11 @@
 import { closeSync, constants, mkdirSync, openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Args, Command, Result } from './cli.ts'
-import { ToolError, configured, redact } from './core.ts'
+import type { Args, Command, Option, Result } from './cli.ts'
+import { ToolError, configured, redact, type Json } from './core.ts'
 import { Activity, unread } from './slack_activity.ts'
 import { setup } from './slack_browser.ts'
-import { EXIT, type Json, STATE, Slack, SlackError, rows, target, utc } from './slack_client.ts'
+import { EXIT, STATE, SlackError, utc } from './slack_base.ts'
+import { Slack, rows, target } from './slack_client.ts'
 import { draft, drafts, post } from './slack_drafts.ts'
 import { markActivity } from './slack_mark_activity.ts'
 import { markRead, react } from './slack_marks.ts'
@@ -80,13 +81,6 @@ async function doctor(api: Slack): Promise<Json> {
   return { checks, warnings }
 }
 
-function limit(flags: Args['flags']): number {
-  const value = String(flags.limit ?? '20')
-  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 100)
-    throw new SlackError('USAGE', 'Use --limit 1 to 100')
-  return Number(value)
-}
-
 function code(flags: Args['flags']): string | undefined {
   if (flags.confirm === undefined) return
   const value = String(flags.confirm)
@@ -110,8 +104,9 @@ function command({ name, run, ...spec }: SlackCommand): Command {
 
 const MESSAGE = 'MESSAGE is a Slack permalink or a CHANNEL-TIMESTAMP item ID.'
 const APPROVAL = 'Get explicit user approval in this chat for this exact action and scope before writing.'
-const LIMIT = '--limit accepts 1 to 100 and defaults to 20.'
-const WINDOW = '--since accepts 30m, 2h, 1d, an ISO time or a Slack timestamp.'
+const LIMIT: Option = { type: 'integer', min: 1, max: 100, default: 20, help: 'Show up to N messages' }
+const SINCE: Option = { type: 'string', value: 'TIME', help: 'Start of the window: 30m, 2h, 1d, an ISO time or a Slack timestamp' }
+const CODE: Option = { type: 'string', value: 'CODE', help: 'Code from the preview. Without it nothing changes' }
 const CONFIRM = 'Preview first. Only after approval repeat with --confirm CODE from the preview.'
 
 export const commands: Command[] = [
@@ -135,13 +130,10 @@ An item with a note is still unread even if its text is unavailable.`,
     run: async () => new Activity(await new Slack().init()).activity(),
   }),
   command({
-    name: 'search', usage: 'QUERY', min: 1, max: 1, options: { limit: 'string' },
+    name: 'search', usage: 'QUERY', min: 1, max: 1, options: { limit: LIMIT },
     summary: 'Search messages, newest first',
-    help: `Quote the Slack search query. ${LIMIT}\n  mgr slack search 'from:@ann in:#analytics rate limit'`,
-    run: async ({ positionals: [query], flags }) => {
-      const count = limit(flags)
-      return new Reader(await new Slack().init()).search(query, count)
-    },
+    help: `Quote the Slack search query.\n  mgr slack search 'from:@ann in:#general rate limit'`,
+    run: async ({ positionals: [query], flags }) => new Reader(await new Slack().init()).search(query, Number(flags.limit)),
   }),
   command({
     name: 'thread', usage: 'MESSAGE', min: 1, max: 1, summary: 'Read one thread', help: MESSAGE,
@@ -153,24 +145,26 @@ An item with a note is still unread even if its text is unavailable.`,
     },
   }),
   command({
-    name: 'inbox', hidden: true, options: { since: 'string', exclude: 'many' },
+    name: 'inbox', hidden: true, options: {
+      since: { ...SINCE, default: '30m' },
+      exclude: { type: 'many', value: 'CHANNEL', help: 'Omit a conversation. Repeat it for more' },
+    },
     summary: 'New DMs, mentions and thread replies within a time window, read or unread',
-    help: `${WINDOW} Defaults to 30m. Repeat --exclude CHANNEL to omit conversations.
-Only sources in covered were fully checked. Ordinary channel posts outside mentions
+    help: `Only sources in covered were fully checked. Ordinary channel posts outside mentions
 and followed threads are missing. Use mgr slack history for a channel or mgr slack
 activity for older unread items.`,
     run: async ({ flags }) => {
-      const start = since(String(flags.since ?? '30m'))
+      const start = since(String(flags.since))
       return new Reader(await new Slack().init()).inbox(start, flags.exclude as string[] | undefined)
     },
   }),
   command({
-    name: 'history', usage: 'CHANNEL', min: 1, max: 1, hidden: true, options: { limit: 'string', since: 'string' },
-    summary: 'Latest messages of one channel or DM', help: `Use the conversation ID. ${LIMIT}\n${WINDOW}`,
+    name: 'history', usage: 'CHANNEL', min: 1, max: 1, hidden: true, options: { limit: LIMIT, since: SINCE },
+    summary: 'Latest messages of one channel or DM', help: 'Use the conversation ID.',
     run: async ({ positionals: [channel], flags }) => {
       if (!/^[CDG][A-Z0-9]+$/.test(channel)) throw new SlackError('USAGE', 'Expected a channel or DM ID, such as C0123')
-      const count = limit(flags), start = flags.since === undefined ? undefined : since(String(flags.since))
-      return new Reader(await new Slack().init()).history(channel, count, start)
+      const start = flags.since === undefined ? undefined : since(String(flags.since))
+      return new Reader(await new Slack().init()).history(channel, Number(flags.limit), start)
     },
   }),
   command({
@@ -183,10 +177,10 @@ TEXT_FILE contains the reply. Show the user the exact saved text, draft ID and v
     name: 'drafts', hidden: true, summary: 'List local drafts awaiting approval', run: () => drafts(),
   }),
   command({
-    name: 'post', usage: 'DRAFT_ID', min: 1, max: 1, options: { confirm: 'string' },
+    name: 'post', usage: 'DRAFT_ID', min: 1, max: 1,
+    options: { confirm: { type: 'string', value: 'VERSION', help: 'The version whose exact text the user approved' } },
     summary: 'Send an approved draft with --confirm VERSION',
     help: `${APPROVAL} Use mgr slack drafts to find the ID, such as D12.
-Pass --confirm VERSION for the exact text and version the user approved.
 New replies from others invalidate approval. Check the thread before retrying an uncertain send.`,
     run: ({ positionals: [id], flags }) => post(id, String(flags.confirm ?? '')),
   }),
@@ -196,7 +190,7 @@ New replies from others invalidate approval. Check the thread before retrying an
     run: ({ positionals: [ref, emoji] }) => react(ref, emoji),
   }),
   command({
-    name: 'mark-read', usage: 'MESSAGE', min: 1, max: 1, hidden: true, options: { confirm: 'string' },
+    name: 'mark-read', usage: 'MESSAGE', min: 1, max: 1, hidden: true, options: { confirm: CODE },
     summary: 'Mark a conversation read up to a message',
     help: `${APPROVAL}\n${CONFIRM}\n${MESSAGE}
 Use a DM or top-level channel message from inbox or search. Earlier unread messages
@@ -205,7 +199,7 @@ Never substitute the parent message.`,
     run: async ({ positionals: [ref], flags }) => markRead(ref, code(flags)),
   }),
   command({
-    name: 'mark-activity', usage: 'ID [ID ...]', min: 1, max: 20, hidden: true, options: { confirm: 'string' },
+    name: 'mark-activity', usage: 'ID [ID ...]', min: 1, max: 20, hidden: true, options: { confirm: CODE },
     summary: 'Mark named Activity items read',
     help: `${APPROVAL}\n${CONFIRM}
 For thread replies and mentions inside threads, give 1 to 20 exact IDs from mgr slack activity

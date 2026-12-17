@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Args, Command, Result } from './cli.ts'
-import { WORK, ToolError, redact, requireTool, run } from './core.ts'
+import { WORK, ToolError, readText, requireTool, run } from './core.ts'
 import { capture, place, read } from './panes.ts'
 import { launch, locked } from './resume.ts'
 import { config } from './sessions.ts'
@@ -11,18 +11,6 @@ const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 function usage(message: string, fix: string): never {
   throw new ToolError(message, fix, 'USAGE', 'mgr delegate --help')
-}
-
-async function briefing(file: string): Promise<string> {
-  const text = await readFile(file, 'utf8').catch(() => usage('Cannot read the brief file', 'Check the path.'))
-  const brief = text.trim()
-  if (brief.length < 20 || brief.length > 100_000) usage('The brief must have 20 to 100000 characters', 'Write the task and its context.')
-  const clean = redact(brief).split('\n')
-  if (clean.join('\n') !== brief) {
-    const at = brief.split('\n').findIndex((row, i) => row !== clean[i]) + 1
-    usage(`The brief seems to contain a credential near line ${at}`, 'Remove it, or reword the line if it is not one.')
-  }
-  return brief
 }
 
 async function folder(project: string): Promise<string> {
@@ -59,11 +47,10 @@ If the user changes the task here, include their words in the report.`
 }
 
 async function delegate({ positionals: [project, name, file], flags }: Args): Promise<Result> {
-  const agent = String(flags.agent ?? 'claude')
-  if (agent !== 'claude' && agent !== 'codex') usage('Unknown agent', 'Use --agent claude or --agent codex.')
+  const agent = flags.agent as 'claude' | 'codex'
   if (!NAME.test(name) || name.length > 40) usage('Invalid NAME', 'Use lowercase words with dashes, up to 40 characters.')
   const cwd = await folder(project)
-  const brief = await briefing(file)
+  const brief = await readText(file, 'brief', 20, 100_000)
   requireTool(agent)
   const address = agent === 'claude' ? await manager() : null
   const prompt = `# Delegated task: ${name}\n\n${brief}\n\n${reporting(address)}`
@@ -92,13 +79,15 @@ async function delegate({ positionals: [project, name, file], flags }: Args): Pr
 
 export const commands: Command[] = [{
   name: 'delegate', summary: 'Start a named agent on a task in a project', usage: 'PROJECT NAME BRIEF_FILE',
-  min: 3, max: 3, options: { agent: 'string', 'dry-run': 'boolean' }, run: delegate,
+  min: 3, max: 3, run: delegate,
+  options: {
+    agent: { type: 'string', value: 'AGENT', choices: ['claude', 'codex'], default: 'claude', help: 'claude or codex' },
+    'dry-run': { type: 'boolean', help: 'Show the folder and the whole prompt without starting anything' },
+  },
   help: `Opens a window in the project's Rex session, creating the session if needed, and waits until the agent runs.
   PROJECT        Folder name under ~/work (or $MGR_WORK_ROOT), such as shop
   NAME           Window and agent name, such as fix-login
   BRIEF_FILE     The task, with the user's exact words, context, links and where to stop
-  --agent AGENT  claude (default) or codex
-  --dry-run      Show the folder and the whole prompt without starting anything
   mgr delegate shop fix-login BRIEF --dry-run
 How to report back is added for you, so leave it out of the brief. The agent starts with your default
 permission mode. After an error check mgr panes before retrying, because the agent may be running.
