@@ -1,0 +1,25 @@
+#!/bin/sh
+# Keep bootstrap diagnostics usable even when PATH has no Node. Slack output is always JSON.
+version=$(node --version 2>/dev/null)
+major=${version%%.*}
+major=${major#v}
+case "$major" in
+  ''|*[!0-9]*) detail='Node.js is missing from PATH or could not start.' ;;
+  *) if [ "$major" -ge 24 ] 2>/dev/null; then
+       script=$0
+       case "$script" in */*) ;; *) script=./$script ;; esac
+       while [ -L "$script" ]; do
+         target=$(readlink "$script") || exit 1
+         case "$target" in
+           /*) script=$target ;;
+           *) script=${script%/*}/$target ;;
+         esac
+       done
+       exec node "${script%/*}/main.ts" "$@"
+     fi
+     detail='This Node.js version is too old.' ;;
+esac
+fix='Install Node.js 24+ with brew install node or the installer at https://nodejs.org/. Check PATH.'
+printf '{"ok":false,"command":"%s","status":"FAILED","error":{"kind":"NODE","detail":"%s","fix":"%s","verify":"node --version"}}\n' \
+  "${1:-slack}" "$detail" "$fix"
+exit 1

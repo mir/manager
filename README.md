@@ -1,70 +1,79 @@
-# Manager
+# Agent skills for engineering work
 
-A folder for one long-running AI agent that keeps track of your engineering work. It tells you what is going on, finds
-context and hands tasks to other Claude Code or Codex agents, each in its own terminal window.
+Skills for Claude Code (and other agents that read `SKILL.md`) that keep track of your engineering work: what is going
+on, which agents are running, what Slack wants from you, and handing tasks to other Claude Code or Codex agents, each in
+its own terminal window. This folder is also set up for one long-running manager agent: `AGENTS.md` says how it should behave.
 
-It has two parts:
+Each skill in `.claude/skills/` works on its own. Copy only the ones you want.
 
-- **`AGENTS.md`**: how the manager agent should behave.
-- **The manager skill** with **`mgr`**, a command-line tool that the agent runs. You can run it too.
+| Skill | What it does | Code |
+| --- | --- | --- |
+| [`rex-orchestrator`](.claude/skills/rex-orchestrator/SKILL.md) | `mgr`: status of everything, delegation, Rex panes, past sessions, resume, cleanup | TypeScript |
+| [`slack`](.claude/skills/slack/SKILL.md) | `slack`: Activity, mentions, DMs, search, threads, drafted replies, as you | TypeScript |
+| [`gitlab`](.claude/skills/gitlab/SKILL.md) | MRs, CI and deployments with `glab` or a GitLab MCP server | none |
+| [`atlassian`](.claude/skills/atlassian/SKILL.md) | Jira and Confluence with the Atlassian MCP server or `acli` | none |
+| [`openmetadata`](.claude/skills/openmetadata/SKILL.md) | Data catalog lookups through the OpenMetadata MCP server | none |
 
 ```text
-mgr status                                   agents, merge requests, Slack and Jira in one read
+mgr status                                   agents, Slack and your own status commands in one read
+mgr connect                                  which sign-ins work (Jira, GitLab, Slack) and how to fix the rest
 mgr delegate shop fix-table-sort brief.md    start a named agent on a task in ~/work/shop
 mgr panes                                    running agents, their state and what you last told them
 mgr sessions "rate limit"                    search past Claude and Codex conversations
 mgr resume 1a2b3c4d                          reopen one of them
-mgr mr 'shop!12'                             one merge request with reviews, comments, CI and deployments
+slack activity                               everything unread in Slack's Activity tab
 ```
 
-`mgr` reads everything live. It has no database, dashboard or background jobs.
+Everything reads live. There is no database, dashboard or background job.
 
 ## Requirements
 
-- macOS and [Node.js](https://nodejs.org/) 24 or newer. There is no build step, and `npm install` is only for development.
-- The [Rex](https://www.superlogical.com/rex/docs) terminal with its `rex` command. Agents, delegation and resume depend on it.
-- [Claude Code](https://claude.com/claude-code), Codex, or both.
-- Optional: [`glab`](https://gitlab.com/gitlab-org/cli) for GitLab, an Atlassian API token for Jira and Confluence, and
-  Google Chrome for Slack.
+- macOS and [Node.js](https://nodejs.org/) 24 or newer for the two skills with code. There is no build step, and
+  `npm install` is only for development.
+- `rex-orchestrator`: the [Rex](https://www.superlogical.com/rex/docs) terminal with its `rex` command, and
+  [Claude Code](https://claude.com/claude-code), Codex, or both.
+- `slack`: Google Chrome.
 
 ## Set up
 
-1. Clone this repo and link the command:
+1. Copy the skills you want into `~/.claude/skills/` (or clone this repo and work in it), and link the commands:
 
    ```sh
    git clone https://github.com/mir/manager.git ~/work/manager
-   mkdir -p ~/.local/bin
-   ln -s ~/work/manager/.claude/skills/manager/scripts/mgr ~/.local/bin/mgr   # this folder must be on PATH
+   mkdir -p ~/.local/bin   # this folder must be on PATH
+   ln -s ~/work/manager/.claude/skills/rex-orchestrator/scripts/mgr ~/.local/bin/mgr
+   ln -s ~/work/manager/.claude/skills/slack/scripts/slack ~/.local/bin/slack
    ```
 
-2. Create your settings. The example explains every field:
+2. Settings are optional and live outside every repo, in `~/.config/agent-skills/config.json`, with one section per
+   skill. Each `SKILL.md` describes its section. For example:
 
-   ```sh
-   cd ~/work/manager/.claude/skills/manager
-   cp config.example.ts config.ts
+   ```json
+   {
+     "rex-orchestrator": {
+       "workRoot": "~/work",
+       "status": { "My merge requests": ["glab", "mr", "list", "-g", "my-group", "--author=@me"] }
+     },
+     "slack": { "team": "T0123ABCD" }
+   }
    ```
 
-3. Sign in to what you use:
-   - **GitLab:** `glab auth login --hostname YOUR_HOST`
-   - **Jira and Confluence:** set `JIRA_TOKEN` and `JIRA_EMAIL` in your shell.
-   - **Slack:** `mgr slack setup login`. Read the note below first.
-
-4. Run `mgr status`. If something is missing, it says what to do.
-
-Then start Claude Code in this folder and ask "how is it going?".
+3. Run `mgr connect` to see which sign-ins are missing, then `mgr status`. If something is missing, they say what to do. Then start Claude Code in this folder and ask
+   "how is it going?".
 
 ## Slack
 
-`mgr slack` has no Slack app or bot. It uses a separate Chrome profile in which you sign in, and calls Slack as you from
-that tab. Some companies don't allow this, so check first. To leave Slack out, remove `slack` from `config.ts`.
+`slack` has no Slack app or bot. It uses a separate Chrome profile in which you sign in, and calls Slack as you from
+that tab. Some companies don't allow this, so check first. To leave Slack out of `mgr status`, leave out the `slack` section.
 
 Reading does not mark anything as read. Posting, reacting and marking as read are separate commands, and the skill tells
 the agent to get your approval for each one.
 
 ## Plugins
 
-Commands that only make sense at your company go in a plugin. Git ignores `plugins/`, so a plugin can be its own private
-repo. List it under `plugins` in `config.ts`:
+Commands that only make sense at your company go in a plugin of `mgr`. Git ignores
+`.claude/skills/rex-orchestrator/plugins/`, so a plugin can be its own private repo. List it under
+`rex-orchestrator.plugins` in the settings:
 
 ```ts
 // plugins/acme/index.ts
@@ -88,14 +97,15 @@ Add a `NOTES.md` next to it with anything the agent should know. Plugins run wit
 
 ## Development
 
-From `.claude/skills/manager`:
+From the repository root:
 
 ```sh
 npm install
 npm run check   # TypeScript 7, oxlint and the tests
 ```
 
-The tests use no network, so also run the command you changed. `SKILL.md` has the rules for changing `mgr`.
+`cli.ts`, `core.ts` and `settings.ts` are copied into every skill with code, so each skill works alone. The tests fail
+if the copies differ or if a skill imports from another. The tests use no network, so also run the command you changed.
 
 ## License
 

@@ -1,0 +1,9 @@
+{
+  "rex-orchestrator": {
+    "connections": {
+      "Works": { "check": ["true"], "signIn": "nothing to do" },
+      "Signed out": { "check": ["false"], "signIn": "run login" },
+      "JSON fails": { "check": ["echo", "{\"ok\": false, \"error\": {\"detail\": \"Slack is signed out\"}}"], "signIn": "slack setup login", "json": true }
+    }
+  }
+}

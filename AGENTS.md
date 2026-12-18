@@ -30,10 +30,30 @@ Before reviewing or merging an MR, check that no other agent is working on it.
 
 ## Tools
 
-Read the manager skill at `.claude/skills/manager/SKILL.md` for operational recipes.
-For status questions run `mgr status` first.
-Use `mgr slack` first for Slack tasks.
+Skills in `.claude/skills/`:
+- `rex-orchestrator` (`mgr`): status, delegation, panes, sessions, resume and cleanup. For status questions run `mgr status` first.
+- `slack` (`slack`): use it first for Slack tasks.
+- `gitlab`, `atlassian`, `openmetadata`: which CLI or MCP server to use, and how to set it up.
+- `company-mcp`: the company MCP servers and plugins, and how to install them.
+
 Use the Rex skill for terminal and multiplexing management.
+
+## Connections
+
+For "connect everything", run `mgr connect`, then sign in to what is missing in one go: one question to the user, then every browser approval together.
+
+| Service | Use | Check | Sign in |
+|---|---|---|---|
+| Jira | `acli` | `acli jira auth status` | atlassian skill: `acli jira auth login --web` in a Rex pane, choose the company site |
+| Confluence | Atlassian MCP server | its tools are listed | user runs `/mcp` |
+| GitLab | `glab` | `glab auth status` | gitlab skill: `glab auth login` with every prompt as a flag, the company host, https |
+| Slack | `slack` | `slack doctor` | `slack setup login`, then `slack setup wait` |
+| Google Calendar, Docs, Drive, Sheets, Slides | claude.ai connectors | their tools are listed | their `authenticate` tool |
+| Gmail | none | | no connector exists; say so |
+| Company MCP servers | `company-mcp` skill | | `/plugin`, then `/mcp` |
+
+Only the user can run slash commands (`/mcp`, `/plugin`) or change claude.ai → Settings → Connectors. Say so at once and give the steps.
+Interactive commands never go through Bash: run them in a Rex pane you can read and answer.
 
 ## Communication
 

@@ -1,6 +1,5 @@
-# Company settings and plugins stay private. Start from config.example.ts.
-/.claude/skills/manager/config.ts
-/.claude/skills/manager/plugins/
+# Plugins stay private. Settings live in ~/.config/agent-skills/config.json.
+/.claude/skills/rex-orchestrator/plugins/
 
 # Local files
 /.scratchpad/
@@ -11,3 +10,6 @@ node_modules/
 .DS_Store
 .env
 .env.*
+
+# Company skills, linked from a private plugin.
+/.claude/skills/company-*
