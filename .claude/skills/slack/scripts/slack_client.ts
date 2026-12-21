@@ -7,8 +7,9 @@ import { callInTab } from './slack_browser.ts'
 const reads = new Set([
   'auth.test', 'activity.feed', 'client.counts', 'conversations.history',
   'conversations.replies', 'conversations.info', 'users.info', 'search.messages',
+  'search.modules.people', 'search.modules.channels',
 ])
-const writes = new Set(['chat.postMessage', 'reactions.add', 'conversations.mark', 'activity.markRead'])
+const writes = new Set(['chat.postMessage', 'conversations.open', 'reactions.add', 'conversations.mark', 'activity.markRead'])
 const auth = new Set([
   'invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive',
   'user_removed_from_team', 'invalid_token',
