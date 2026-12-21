@@ -7,6 +7,7 @@ import { setup } from './slack_browser.ts'
 import { EXIT, STATE, SlackError, configured, utc } from './slack_base.ts'
 import { Slack, rows, target } from './slack_client.ts'
 import { draft, drafts, post } from './slack_drafts.ts'
+import { conversation, find } from './slack_find.ts'
 import { markActivity } from './slack_mark_activity.ts'
 import { markRead, react } from './slack_marks.ts'
 import { MENTIONS, Reader, checkLink, since } from './slack_read.ts'
@@ -25,7 +26,7 @@ function failure(command: string, cause: unknown): Result {
   const method = e instanceof SlackError ? e.method : undefined
   let fix = e.fix.replace('slack COMMAND', 'slack ' + command)
   if (['post', 'react'].includes(command) && !['USAGE', 'BLOCKED'].includes(e.kind))
-    fix += command === 'post' ? ' Check the thread for the reply before any retry.' : ' Check the message for the reaction before any retry.'
+    fix += command === 'post' ? ' Check the conversation for the message before any retry.' : ' Check the message for the reaction before any retry.'
   try { logFailure(command, e.kind, method) }
   catch { fix += ' Could not write the error log. Check permissions on ~/.local/state/slack-api.' }
   const error = {
@@ -103,6 +104,8 @@ function command({ name, run, ...spec }: SlackCommand): Command {
 }
 
 const MESSAGE = 'MESSAGE is a Slack permalink or a CHANNEL-TIMESTAMP item ID.'
+const WHO = `WHO is a person (@handle, full name or user ID) or a channel (#name or ID).
+A name must match exactly one person or channel; otherwise the error lists the closest ones. See slack find.`
 const APPROVAL = 'Get explicit user approval in this chat for this exact action and scope before writing.'
 const LIMIT: Option = { type: 'integer', min: 1, max: 100, default: 20, help: 'Show up to N messages' }
 const SINCE: Option = { type: 'string', value: 'TIME', help: 'Start of the window: 30m, 2h, 1d, an ISO time or a Slack timestamp' }
@@ -142,8 +145,18 @@ An item with a note is still unread even if its text is unavailable.`,
   command({
     name: 'search', usage: 'QUERY', min: 1, max: 1, options: { limit: LIMIT },
     summary: 'Search messages, newest first',
-    help: `Quote the Slack search query.\n  slack search 'from:@ann in:#general rate limit'`,
+    help: `Quote the Slack search query. from: and in: take a handle or channel name, not a full name:
+find them with slack find.
+  slack search 'from:@ann in:#general rate limit'`,
     run: async ({ positionals: [query], flags }) => new Reader(await new Slack().init()).search(query, Number(flags.limit)),
+  }),
+  command({
+    name: 'find', usage: 'NAME', min: 1, max: 1, options: { limit: { ...LIMIT, max: 50, default: 10, help: 'Show up to N people and N channels' } },
+    summary: 'Find people and channels by name: IDs, handles and titles',
+    help: `Start with @ for people only or # for channels only.
+  slack find 'Ann Lee'
+  slack find '#general'`,
+    run: async ({ positionals: [query], flags }) => find(await new Slack().init(), query, Number(flags.limit)),
   }),
   command({
     name: 'thread', usage: 'MESSAGE', min: 1, max: 1, summary: 'Read one thread', help: MESSAGE,
@@ -169,18 +182,27 @@ activity for older unread items.`,
     },
   }),
   command({
-    name: 'history', usage: 'CHANNEL', min: 1, max: 1, hidden: true, options: { limit: LIMIT, since: SINCE },
-    summary: 'Latest messages of one channel or DM', help: 'Use the conversation ID.',
-    run: async ({ positionals: [channel], flags }) => {
-      if (!/^[CDG][A-Z0-9]+$/.test(channel)) throw new SlackError('USAGE', 'Expected a channel or DM ID, such as C0123')
+    name: 'history', usage: 'WHO', min: 1, max: 1, options: { limit: LIMIT, since: SINCE },
+    summary: 'Latest messages of a channel or of your DM with someone',
+    help: `${WHO}
+For a person this is your direct message with them; Slack opens it if it was never used.`,
+    run: async ({ positionals: [who], flags }) => {
       const start = flags.since === undefined ? undefined : since(String(flags.since))
-      return new Reader(await new Slack().init()).history(channel, Number(flags.limit), start)
+      const api = await new Slack(['conversations.open']).init()
+      const { channel, to } = await conversation(api, who)
+      return { channel, to, ...await new Reader(api).history(channel, Number(flags.limit), start) }
     },
   }),
   command({
-    name: 'draft', usage: 'MESSAGE TEXT_FILE', min: 2, max: 2, summary: 'Save a reply locally for approval without sending it',
-    help: `${MESSAGE} Use the thread, or a draft ID for its next version.
-TEXT_FILE contains the reply. Show the user the exact saved text, draft ID and version.`,
+    name: 'draft', usage: 'MESSAGE|WHO TEXT_FILE', min: 2, max: 2,
+    summary: 'Save a thread reply or a new message locally for approval without sending it',
+    help: `MESSAGE drafts a reply in its thread. ${MESSAGE}
+WHO drafts a new message, not in a thread: a DM to a person or a post in a channel.
+${WHO}
+A draft ID, such as D12, makes the next version of that draft.
+TEXT_FILE contains the text. Show the user the exact saved text, recipient, draft ID and version.
+  slack draft 'Ann Lee' thanks.txt
+  slack draft '#general' update.txt`,
     run: ({ positionals: [ref, file] }) => draft(ref, file),
   }),
   command({
@@ -191,7 +213,8 @@ TEXT_FILE contains the reply. Show the user the exact saved text, draft ID and v
     options: { confirm: { type: 'string', value: 'VERSION', help: 'The version whose exact text the user approved' } },
     summary: 'Send an approved draft with --confirm VERSION',
     help: `${APPROVAL} Use slack drafts to find the ID, such as D12.
-New replies from others invalidate approval. Check the thread before retrying an uncertain send.`,
+New messages from others in the thread or conversation invalidate approval.
+Check the conversation before retrying an uncertain send.`,
     run: ({ positionals: [id], flags }) => post(id, String(flags.confirm ?? '')),
   }),
   command({
