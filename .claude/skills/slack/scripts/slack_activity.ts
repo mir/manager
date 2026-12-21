@@ -150,9 +150,12 @@ export class Activity extends Reader {
   }
 
   private async brief(m: Json, channel: string): Promise<Json> {
-    const { id, time, from, permalink, text } = await this.item(m, channel, 'activity', 'activity.feed')
-    const chars = Array.from(text as string)
-    return { id, time, from, permalink, text: chars.slice(0, TEXT).join('') + (chars.length > TEXT ? '…' : '') }
+    const { id, time, from, bot, permalink, text, attached, files, notShown } = await this.item(m, channel, 'activity', 'activity.feed')
+    const chars = Array.from([text, ...attached ?? []].filter(Boolean).join('\n'))
+    return {
+      id, time, from, ...(bot && { bot }), permalink, text: chars.slice(0, TEXT).join('') + (chars.length > TEXT ? '…' : ''),
+      ...(files && { files }), ...(notShown && { notShown }),
+    }
   }
 
   async describe(row: Json, context = true, covers?: Json[]): Promise<Json> {
@@ -161,6 +164,7 @@ export class Activity extends Reader {
     const why = unmarkable(row)
     const out: Json = {
       id: row.key, type: kind, what: Object.hasOwn(KINDS, kind) ? KINDS[kind] : 'unknown type',
+      ...(channel && { where: await this.where(channel) }),
       boundary: row.feed_ts, ...(channel && { channel }), ...(thread && { threadTs: thread }),
       ...(p.count != null && { unreadMessages: p.count }), markable: !why, ...(why && { why }),
     }
@@ -189,8 +193,6 @@ export class Activity extends Reader {
       } else messages = [await this.one(channel, at, thread, true)]
       // A preview signs the exact messages used for its description.
       covers?.push(...messages)
-      const name = (await this.info(channel)).name
-      if (name) out.channelName = name
       const brief: Json[] = []
       for (const m of messages) brief.push(await this.brief(m, channel))
       out.from = [...new Set(brief.map(m => m.from))].join(', ')

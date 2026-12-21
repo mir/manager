@@ -2,11 +2,23 @@
 import { redact, type Json } from './core.ts'
 import { SlackError, utc } from './slack_base.ts'
 import { type Slack, rows } from './slack_client.ts'
+import { content, isBot } from './slack_content.ts'
+import { resolveQuery, unknownNames } from './slack_find.ts'
 
 export const MENTIONS = 'at_user,unjoined_channel_mention,at_user_group,at_channel,at_everyone,keyword'
 export const FEED = { limit: 50, mode: 'chrono_v1', archive_only: false, priority_only: false, is_activity_inbox: true }
 export const COUNTS = { thread_counts_by_channel: true, org_wide_aware: true, include_all_unreads: true }
 const MAX_TEXT = 4000
+// --threads expands this many threads. A longer thread shows its root, the matches and its latest replies.
+const THREADS = 10, THREAD_MAX = 40, THREAD_TAIL = 15
+
+export type SearchOptions = {
+  limit: number, sort?: string, from?: string[], in?: string[], since?: number, humans?: boolean, threads?: boolean,
+}
+
+function key(item: Json): string {
+  return `${item.channel}-${item.threadTs ?? item.ts}`
+}
 
 export function since(value: string): number {
   const relative = /^(\d+)([mhd])$/.exec(value)
@@ -53,6 +65,7 @@ function localTime(seconds: number): string {
 export class Reader {
   readonly api: Slack
   private names = new Map<string, string>()
+  private places = new Map<string, string>()
 
   constructor(api: Slack) { this.api = api }
 
@@ -71,22 +84,61 @@ export class Reader {
     return this.names.get(user)!
   }
 
-  async item(m: Json, channel: string, source: string, method: string): Promise<Json> {
+  /** Where a conversation is, in words: #name, a DM with someone or a group DM. hint is a channel object Slack already sent. */
+  async where(channel: string, hint?: Json): Promise<string> {
+    if (!this.places.has(channel)) {
+      let c = hint?.is_im !== undefined ? hint : undefined
+      if (!c) {
+        try { c = (await this.api.call('conversations.info', { channel })).channel }
+        catch (e) { if (!(e instanceof SlackError && e.kind === 'NO_ACCESS')) throw e }
+      }
+      this.places.set(channel, await this.label(channel, c ?? {}))
+    }
+    return this.places.get(channel)!
+  }
+
+  private async label(channel: string, c: Json): Promise<string> {
+    if (c.is_im) return c.user === this.api.me ? 'your notes to yourself' : `DM with ${await this.name(c.user)}`
+    if (c.is_mpim) {
+      const who = String(c.name ?? '').replace(/^mpdm-/, '').replace(/-\d+$/, '').split('--').filter(Boolean)
+      return who.length ? `group DM with ${who.map(h => '@' + h).join(', ')}` : 'group DM'
+    }
+    if (c.name) return `#${c.name}${c.is_private ? ' (private)' : ''}`
+    return `conversation ${channel}, not readable`
+  }
+
+  /** Slack markup for people and channels, as names. */
+  async readable(raw: string): Promise<string> {
+    const person = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g, place = /<#([CDG][A-Z0-9]+)(?:\|([^>]*))?>/g
+    for (const [, id] of raw.matchAll(person)) await this.name(id)
+    for (const [, id, label] of raw.matchAll(place)) if (!label) await this.where(id)
+    return raw.replace(person, (_, id) => '@' + this.names.get(id))
+      .replace(place, (_, id, label) => label ? '#' + label : this.places.get(id)!)
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  }
+
+  async item(m: Json, channel: string, source: string, method: string, hint?: Json): Promise<Json> {
     const seconds = stamp(m.ts, method)
-    const raw = redact(m.text || '')
-    const mention = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g
-    for (const match of raw.matchAll(mention)) await this.name(match[1])
-    const text = Array.from(raw.replace(mention, (_, id) => '@' + this.names.get(id)))
+    const text = Array.from(await this.readable(redact(m.text || '')))
+    const { attached, files, notShown } = content(m)
     const thread = m.thread_ts
     const link = `${this.api.url.replace(/\/+$/, '')}/archives/${channel}/p${m.ts.replace('.', '')}`
-    return {
-      id: `${channel}-${m.ts}`, sources: [source], channel, ts: m.ts, time: localTime(seconds),
-      ...(thread && { threadTs: thread }),
-      from: m.user ? await this.name(m.user) : m.username || m.bot_profile?.name || 'bot',
+    const reply = Boolean(thread && thread !== m.ts)
+    const bot = isBot(m)
+    const out: Json = {
+      id: `${channel}-${m.ts}`, where: await this.where(channel, hint), time: localTime(seconds),
+      from: m.user ? await this.name(m.user) : m.username || m.bot_profile?.name || 'bot', ...(bot && { bot }),
       mine: m.user === this.api.me, text: text.slice(0, MAX_TEXT).join(''),
       ...(text.length > MAX_TEXT && { truncated: true }),
-      ...(m.files?.length && { files: m.files.length }),
-      permalink: link + (thread && thread !== m.ts ? `?thread_ts=${thread}&cid=${channel}` : ''),
+    }
+    if (attached.length) out.attached = await Promise.all(attached.map(s => this.readable(redact(s))))
+    if (files.length) out.files = files
+    if (notShown.length) out.notShown = notShown
+    if (reply) out.reply = true
+    else if (Number(m.reply_count) > 0) out.replies = Number(m.reply_count)
+    return {
+      ...out, ...(thread && { threadTs: thread }), sources: [source], channel, ts: m.ts,
+      permalink: link + (reply ? `?thread_ts=${thread}&cid=${channel}` : ''),
     }
   }
 
@@ -215,18 +267,69 @@ export class Reader {
     return { since: utc(start), covered, warnings, items: [...found.values()].sort((a, b) => a.ts - b.ts) }
   }
 
-  async search(query: string, limit: number): Promise<Json> {
+  async search(query: string, o: SearchOptions): Promise<Json> {
     const method = 'search.messages'
-    const r = await this.api.call(method, { query, count: limit, sort: 'timestamp', sort_dir: 'desc' })
-    const items: Json[] = []
+    const quote = (v: string) => /\s/.test(v) ? `"${v.replace(/"/g, '')}"` : v
+    const asked = [query, ...(o.from ?? []).map(v => 'from:' + quote(v)), ...(o.in ?? []).map(v => 'in:' + quote(v))]
+    // Slack's after: is a whole day and excludes it, so ask from the day before and cut at the exact time.
+    if (o.since !== undefined) asked.push('after:' + localTime(o.since - 86400).slice(0, 10))
+    const full = asked.filter(Boolean).join(' ')
+    const { query: sent, resolved, unknown } = await resolveQuery(this.api, full)
+    const sort = o.sort === 'relevance' ? { sort: 'score' } : { sort: 'timestamp', sort_dir: 'desc' }
+    const r = await this.api.call(method, { query: sent, count: o.limit, ...sort })
+    const hits: Json[] = []
+    let early = 0, bots = 0
     for (const m of rows(r, 'messages.matches', method)) {
       if (!m.channel?.id) throw new SlackError('API_CHANGED', 'Search result has no channel ID', method)
-      const item = await this.item(m, m.channel.id, 'search', method)
-      items.push({ ...item, permalink: m.permalink || item.permalink })
+      if (o.since !== undefined && stamp(m.ts, method) < o.since) { early++; continue }
+      if (o.humans && isBot(m)) { bots++; continue }
+      // Search results name their thread only in the permalink.
+      const thread = /[?&]thread_ts=(\d{10}\.\d{6})/.exec(m.permalink ?? '')?.[1]
+      const item = await this.item({ ...m, thread_ts: m.thread_ts ?? thread }, m.channel.id, 'search', method, m.channel)
+      hits.push({ ...item, permalink: m.permalink || item.permalink })
     }
     const total = r.messages.total ?? null
-    if (!items.length && total > 0) throw new SlackError('API_CHANGED', 'Missing search matches', method)
-    return { query, total, items }
+    if (!hits.length && !early && !bots && total > 0) throw new SlackError('API_CHANGED', 'Missing search matches', method)
+    const out: Json = {
+      query: full, ...(sent !== full && { sent }),
+      ...(Object.keys(resolved).length && { resolved }), sort: o.sort ?? 'newest', total,
+      ...(early && { olderThanSince: early }), ...(bots && { botMessagesHidden: bots }),
+    }
+    if (!hits.length && !early && !bots && unknown.length) throw unknownNames(unknown)
+    if (unknown.length) out.unknownNames = unknown
+    const items = o.threads ? await this.threads(hits) : hits
+    if (o.threads) out.threadsNotExpanded = Math.max(0, new Set(hits.map(key)).size - THREADS)
+    if (!items.length) out.note = early || bots
+      ? `Slack found ${early + bots} match(es), but --since or --humans left them all out.`
+      : 'Slack found no message for this exact query.' +
+        (Object.keys(resolved).length ? ' Every name in it matched a real person or channel: see resolved.' : '') +
+        ' Try fewer words, other wording, --sort relevance or a wider --since before concluding nothing was said.'
+    return { ...out, items }
+  }
+
+  /** Matches grouped by thread, newest match first, each with its conversation around them. */
+  private async threads(hits: Json[]): Promise<Json[]> {
+    const groups = new Map<string, Json[]>()
+    for (const h of hits) groups.set(key(h), [...groups.get(key(h)) ?? [], h])
+    const out: Json[] = []
+    for (const [, matched] of [...groups].slice(0, THREADS)) {
+      const { channel } = matched[0], root = matched[0].threadTs ?? matched[0].ts
+      const all = await this.thread(channel, root)
+      const ids = new Set(matched.map(h => h.ts))
+      const keep = all.length <= THREAD_MAX ? all
+        : all.filter((m, i) => i === 0 || ids.has(m.ts) || i >= all.length - THREAD_TAIL)
+      const messages: Json[] = []
+      for (const m of keep) {
+        const item = await this.item(m, channel, 'thread', 'conversations.replies')
+        messages.push(ids.has(m.ts) ? { ...item, match: true } : item)
+      }
+      out.push({
+        id: `${channel}-${root}`, where: messages[0]?.where, permalink: messages[0]?.permalink,
+        matches: matched.length, size: all.length,
+        ...(all.length > keep.length && { messagesNotShown: all.length - keep.length }), messages,
+      })
+    }
+    return out
   }
 
   async wholeThread(channel: string, ts: string): Promise<Json> {

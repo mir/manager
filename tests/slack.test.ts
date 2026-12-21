@@ -73,3 +73,58 @@ test('a new message is not posted after the other person wrote', async () => {
   await assert.rejects(post('D1', '1', api, state), /Ann Lee wrote since the draft/)
   assert.ok(!calls.some(([m]) => m === 'chat.postMessage'))
 })
+
+const { content } = await import('../.claude/skills/slack/scripts/slack_content.ts')
+const { resolveQuery } = await import('../.claude/skills/slack/scripts/slack_find.ts')
+const { Reader } = await import('../.claude/skills/slack/scripts/slack_read.ts')
+
+test('a bot message shows its attachments and blocks, and says what it left out', () => {
+  const jira = content({
+    text: '', username: 'jira', attachments: [{
+      pretext: 'Ann changed PROJ-1 to Done', title: 'Serve pages', title_link: 'https://x/PROJ-1',
+      fields: [{ title: 'Assignee', value: 'Ann Lee' }], image_url: 'https://x/a.png',
+    }],
+    blocks: [{ type: 'section', text: { text: 'Deploy failed' } }, { type: 'video' }, { type: 'divider' }],
+    files: [{ name: 'log.txt', pretty_type: 'Plain Text' }],
+  })
+  assert.deepEqual(jira.attached, ['Ann changed PROJ-1 to Done\n<https://x/PROJ-1|Serve pages>\nAssignee: Ann Lee', 'Deploy failed'])
+  assert.deepEqual(jira.files, [{ name: 'log.txt', type: 'Plain Text' }])
+  assert.deepEqual(jira.notShown, ['1 image', '1 "video" block', 'contents of 1 file'])
+  // A person's rich_text blocks repeat the text, so they add nothing.
+  const person = content({ text: 'hi', blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'hi' }] }] }] })
+  assert.deepEqual(person, { attached: [], files: [], notShown: [] })
+})
+
+test('search turns names into IDs, keeps exact ones and lists names nobody has', async () => {
+  const { api } = fake()
+  const r = await resolveQuery(api, 'from:"Ann Lee" -from:@ann in:#general in:"Ann Lee" to:me from:<@U0X> from:@jira rate')
+  assert.equal(r.query, `from:<@${ANN}> -from:<@${ANN}> in:<#C0GEN> in:<@${ANN}> to:me from:<@U0X> from:@jira rate`)
+  assert.deepEqual(r.resolved, {
+    'from:"Ann Lee"': 'Ann Lee @ann', 'from:@ann': 'Ann Lee @ann', 'in:#general': '#general', 'in:"Ann Lee"': 'Ann Lee @ann',
+  })
+  assert.equal(r.unknown.length, 1)
+  assert.match(r.unknown[0], /^from:@jira: No exact match/)
+})
+
+test('every message says where it is, and an empty search with unknown names fails', async () => {
+  const calls: string[] = []
+  const api = {
+    me: ME, url: 'https://example.slack.com/',
+    call: async (method: string) => {
+      calls.push(method)
+      if (method === 'users.info') return { ok: true, user: { id: ANN, real_name: 'Ann Lee' } }
+      if (method === 'conversations.info') return { ok: true, channel: { id: 'C0GEN', name: 'general', is_im: false } }
+      if (method === 'search.modules.people') return { ok: true, items: [] }
+      if (method === 'search.modules.channels') return { ok: true, items: [] }
+      if (method === 'search.messages') return { ok: true, messages: { total: 0, matches: [] } }
+      throw new Error('unexpected ' + method)
+    },
+  } as unknown as Slack
+  const reader = new Reader(api)
+  const m = await reader.item({ ts: '1800000000.000000', user: ANN, text: 'see <#C0GEN> &gt; <@U0ANN>' }, 'C0GEN', 'test', 'test')
+  assert.equal(m.where, '#general')
+  assert.equal(m.text, 'see #general > @Ann Lee')
+  const dm = await reader.item({ ts: '1800000000.000000', user: ANN, text: '' }, DM, 'test', 'test', { id: DM, is_im: true, user: ANN })
+  assert.equal(dm.where, 'DM with Ann Lee')
+  await assert.rejects(reader.search('', { limit: 5, from: ['Bob Nobody'] }), /match no person or channel: from:"Bob Nobody"/)
+})
