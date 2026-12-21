@@ -8,7 +8,7 @@ import { config, fileId, locate, sessionFolder, type Session } from './sessions.
 
 type Plan = {
   session: string, title: string, cwd: string, rex_session: string, window: string,
-  command: [Session['agent'], string, string], open_in: Pane | null
+  command: [Session['agent'], ...string[]], open_in: Pane | null
 }
 
 async function folder(s: Session): Promise<string> {
@@ -83,7 +83,7 @@ async function plan(prefix: string): Promise<Plan> {
   const p: Plan = {
     session: s.agent + ':' + s.id, title: line(s.title, 80), cwd, rex_session: label,
     window: line(s.title || s.agent, 40).replace(/[^\p{L}\p{N}_ .:/#!+-]/gu, '').replace(/^[-. ]+/, '') || s.agent,
-    command: [s.agent, s.agent === 'claude' ? '--resume' : 'resume', s.id], open_in: null,
+    command: s.agent === 'claude' ? ['claude', ...INBOX, '--resume', s.id] : ['codex', 'resume', s.id], open_in: null,
   }
   const { panes, problems } = await read()
   if (problems.length) throw within('A pane cannot be read, so this session may be open there', problems[0])
@@ -101,6 +101,10 @@ async function plan(prefix: string): Promise<Plan> {
 }
 
 type Launch = { rex_session: string, window: string, cwd: string, command: string[], focus: boolean, expect: string }
+
+/** Agents started by mgr take messages from the manager without asking the user, whatever its permission mode.
+ * Permission prompts still apply to what a message asks for. */
+export const INBOX = ['--settings', JSON.stringify({ crossSessionInbound: 'accept' })]
 
 // Start an agent in a named window and wait until Rex reports it. `expect` is a whole agent session key or its prefix.
 export async function launch(p: Launch): Promise<Pane> {

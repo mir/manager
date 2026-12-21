@@ -13,7 +13,7 @@ Needs macOS, Node.js 24+ (no build or npm install) and the Rex terminal with `re
 
 - Running agents (`mgr panes`): every Claude or Codex pane in Rex, its state (working, waiting, idle), last screen lines, last answer and what the user last asked it.
 - Past conversations (`mgr sessions`): search across projects by text, with folder, title, date and last answer. `mgr resume` reopens one in its own folder.
-- Agent reports: delegated agents report back through SendMessage.
+- Agent reports: delegated agents report back through SendMessage. Claude agents that `mgr delegate` or `mgr resume` starts accept messages without asking the user (`crossSessionInbound: accept`); their permission prompts still apply.
 - Sign-ins (`mgr connect`): whether Jira (acli), GitLab (glab), Slack and the checks in the settings are signed in, and how to sign in to the missing ones. It changes nothing. Each skill describes its own sign-in.
 - Everything at once (`mgr status`): agents, recently closed conversations, Slack when its skill is installed, and each command listed under `status` in the settings.
 - Plugins add more, such as remote agent runs or local development environments. See their `NOTES.md`.
