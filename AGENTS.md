@@ -49,7 +49,7 @@ For "connect everything", run `mgr connect`, then ask the user once to approve e
 | GitLab | `glab` | `glab auth status --hostname HOST` | gitlab skill: personal access token from the prefilled token page, `pbpaste \| glab auth login --hostname HOST --stdin`, then `glab config set host HOST -g` |
 | Slack | `slack` | `slack doctor` | `slack setup login --wait --timeout 300` in the background; follow the `state` it reports |
 | Google Calendar, Docs, Drive, Sheets, Slides | claude.ai connectors | their tools are listed | their `authenticate` tool |
-| Gmail | none | | no connector exists; say so |
+| Gmail | claude.ai connector | its tools are listed | its `authenticate` tool; if that isn't listed, the user adds Gmail in claude.ai → Settings → Connectors |
 | Company MCP servers | `company-mcp` skill | | `/plugin`, then `/mcp` |
 
 Only the user can run slash commands (`/mcp`, `/plugin`) or change claude.ai → Settings → Connectors. Say so at once and give the steps.
