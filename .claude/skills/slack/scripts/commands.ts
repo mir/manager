@@ -63,7 +63,7 @@ async function doctor(api: Slack): Promise<Json> {
       if (!rows(r, 'messages', method).length)
         throw new SlackError('API_CHANGED', 'A DM with messages returned none', method)
     },
-    search: () => reader.search('from:me', 1),
+    search: () => reader.search('from:me', { limit: 1 }),
     activity: async () => {
       const now = await unread(api)
       if (now.warnings.length) throw new SlackError('API_CHANGED', now.warnings[0], 'activity.feed')
@@ -143,12 +143,33 @@ An item with a note is still unread even if its text is unavailable.`,
     run: async () => new Activity(await new Slack().init()).activity(),
   }),
   command({
-    name: 'search', usage: 'QUERY', min: 1, max: 1, options: { limit: LIMIT },
-    summary: 'Search messages, newest first',
-    help: `Quote the Slack search query. from: and in: take a handle or channel name, not a full name:
-find them with slack find.
-  slack search 'from:@ann in:#general rate limit'`,
-    run: async ({ positionals: [query], flags }) => new Reader(await new Slack().init()).search(query, Number(flags.limit)),
+    name: 'search', usage: '[QUERY]', max: 1, options: {
+      limit: LIMIT,
+      from: { type: 'many', value: 'WHO', help: 'Only messages by this person: full name, @handle, user ID or me. Repeat it for more' },
+      in: { type: 'many', value: 'WHERE', help: 'Only in this channel (#name or ID) or your DM with this person. Repeat it for more' },
+      since: SINCE,
+      sort: { type: 'string', choices: ['newest', 'relevance'], default: 'newest', help: 'Newest first, or best matches first' },
+      humans: { type: 'boolean', help: 'Leave out messages from bots and apps' },
+      threads: { type: 'boolean', help: 'Group matches by thread and show each thread around them. Best for "what was decided about X"' },
+    },
+    summary: 'Search messages by words, people, channels and time',
+    help: `QUERY takes Slack search syntax. Names in from:, to:, in: and with: are checked and turned into IDs,
+so a name Slack does not know fails with the closest matches instead of finding nothing.
+Quote full names inside the query: from:"Ann Lee". --from and --in take names without quotes.
+EMPTY means Slack has no match for this exact query, not that the topic never came up: try other words or --sort relevance.
+  slack search 'rate limit' --from 'Ann Lee' --in '#general' --since 7d
+  slack search 'release date' --threads --sort relevance
+  slack search 'from:"Ann Lee" in:#general rate limit'`,
+    run: async ({ positionals: [query = ''], flags }) => {
+      const from = flags.from as string[] | undefined, where = flags.in as string[] | undefined
+      if (!query.trim() && !from?.length && !where?.length)
+        throw new SlackError('USAGE', 'Give words to search for, --from or --in')
+      return new Reader(await new Slack().init()).search(query, {
+        limit: Number(flags.limit), sort: String(flags.sort), from, in: where,
+        since: flags.since === undefined ? undefined : since(String(flags.since)),
+        humans: flags.humans === true, threads: flags.threads === true,
+      })
+    },
   }),
   command({
     name: 'find', usage: 'NAME', min: 1, max: 1, options: { limit: { ...LIMIT, max: 50, default: 10, help: 'Show up to N people and N channels' } },
@@ -168,7 +189,7 @@ find them with slack find.
     },
   }),
   command({
-    name: 'inbox', hidden: true, options: {
+    name: 'inbox', options: {
       since: { ...SINCE, default: '30m' },
       exclude: { type: 'many', value: 'CHANNEL', help: 'Omit a conversation. Repeat it for more' },
     },
@@ -206,7 +227,7 @@ TEXT_FILE contains the text. Show the user the exact saved text, recipient, draf
     run: ({ positionals: [ref, file] }) => draft(ref, file),
   }),
   command({
-    name: 'drafts', hidden: true, summary: 'List local drafts awaiting approval', run: () => drafts(),
+    name: 'drafts', summary: 'List local drafts awaiting approval', run: () => drafts(),
   }),
   command({
     name: 'post', usage: 'DRAFT_ID', min: 1, max: 1,
@@ -218,12 +239,12 @@ Check the conversation before retrying an uncertain send.`,
     run: ({ positionals: [id], flags }) => post(id, String(flags.confirm ?? '')),
   }),
   command({
-    name: 'react', usage: 'MESSAGE EMOJI', min: 2, max: 2, hidden: true, summary: 'Add one approved reaction',
+    name: 'react', usage: 'MESSAGE EMOJI', min: 2, max: 2, summary: 'Add one approved reaction',
     help: `${APPROVAL}\n${MESSAGE} Use an emoji name without colons, such as eyes.`,
     run: ({ positionals: [ref, emoji] }) => react(ref, emoji),
   }),
   command({
-    name: 'mark-read', usage: 'MESSAGE', min: 1, max: 1, hidden: true, options: { confirm: CODE },
+    name: 'mark-read', usage: 'MESSAGE', min: 1, max: 1, options: { confirm: CODE },
     summary: 'Mark a conversation read up to a message',
     help: `${APPROVAL}\n${CONFIRM}\n${MESSAGE}
 Use a DM or top-level channel message from inbox or search. Earlier unread messages
@@ -232,7 +253,7 @@ Never substitute the parent message.`,
     run: async ({ positionals: [ref], flags }) => markRead(ref, code(flags)),
   }),
   command({
-    name: 'mark-activity', usage: 'ID [ID ...]', min: 1, max: 20, hidden: true, options: { confirm: CODE },
+    name: 'mark-activity', usage: 'ID [ID ...]', min: 1, max: 20, options: { confirm: CODE },
     summary: 'Mark named Activity items read',
     help: `${APPROVAL}\n${CONFIRM}
 For thread replies and mentions inside threads, give 1 to 20 exact IDs from slack activity
@@ -241,7 +262,7 @@ For DMs and top-level channel messages use slack mark-read.`,
     run: async ({ positionals, flags }) => markActivity(positionals, code(flags)),
   }),
   command({
-    name: 'doctor', hidden: true, summary: 'Check the signed-in Slack browser and probe read endpoints',
+    name: 'doctor', summary: 'Check the signed-in Slack browser and probe read endpoints',
     help: `Use checks and warnings to locate the failing read. Compare repeated failures in
 ~/.local/state/slack-api/errors.jsonl. Check the profile with slack setup status.
 Keep calls inside the signed-in tab. Never expose credentials, raw requests or bodies.

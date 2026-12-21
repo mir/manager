@@ -43,20 +43,82 @@ export async function find(api: Slack, query: string, limit: number): Promise<Js
   ]
   return {
     query, items,
-    next: 'Use a person or channel ID with slack draft or slack history. In slack search, write from:@handle or in:#channel.',
+    next: 'slack history, slack draft and slack search --from/--in take these names, handles or IDs.',
   }
 }
 
-function pick(query: string, found: Json[], names: (x: Json) => string[]): Json {
+function pick(query: string, found: Json[], names: (x: Json) => string[], active = true): Json {
   const want = query.toLowerCase()
-  const exact = found.filter(x => !x.deactivated && !x.archived && names(x).some(n => n.toLowerCase() === want))
+  const exact = found.filter(x => (!active || (!x.deactivated && !x.archived)) && names(x).some(n => n.toLowerCase() === want))
   if (exact.length === 1) return exact[0]
   const options = (exact.length ? exact : found).slice(0, 5)
-    .map(x => `${x.name}${x.handle ? ' ' + x.handle : ''} ${x.id}${x.title ? ' (' + x.title + ')' : ''}`).join('; ')
+    .map(x => `${x.name}${x.handle ? ' ' + x.handle : ''} ${x.id}${exact.length && x.title ? ' (' + x.title + ')' : ''}`).join('; ')
   throw new SlackError('USAGE',
     exact.length ? `Several matches for "${query}": ${options}` :
     options ? `No exact match for "${query}". Closest: ${options}` : `Nobody and no channel matches "${query}"`,
     undefined, 'Pass the exact ID from slack find.', `slack find '${query.replace(/'/g, '')}'`)
+}
+
+const personNames = (x: Json) => [x.name, (x.handle ?? '').slice(1)]
+
+/** One person by full name, handle (with or without @) or user ID. */
+export async function onePerson(api: Slack, who: string, active = true): Promise<Json> {
+  const name = who.trim().replace(/^@/, '')
+  if (USER.test(name)) return whoIs(api, name)
+  return pick(name, await people(api, name, 20), personNames, active)
+}
+
+/** One channel by name (with or without #) or ID. */
+export async function oneChannel(api: Slack, name: string, active = true): Promise<Json> {
+  const bare = name.trim().replace(/^#/, '')
+  return pick(bare, await channels(api, bare, 20), x => [x.name.slice(1)], active)
+}
+
+const MODIFIER = /(^|\s)(-?)(from|to|in|with):("[^"]*"|\S+)/g
+const SPELLING = 'In search write a full name in quotes, such as from:"Ann Lee", a handle, such as from:@ann, '
+  + 'a channel, such as in:#general, or an ID from slack find. Fix the name rather than dropping it.'
+
+/**
+ * Slack search silently finds nothing for a name it does not know. Every person and channel in from:, to:, in:
+ * and with: becomes its ID. A name the directory does not know, such as a bot, stays as written and lands in unknown:
+ * the search reports it if nothing is found.
+ */
+export async function resolveQuery(api: Slack, query: string): Promise<{ query: string, resolved: Json, unknown: string[] }> {
+  const resolved: Json = {}
+  const unknown: string[] = []
+  const swaps: string[] = []
+  for (const [, , , field, raw] of query.matchAll(MODIFIER)) {
+    const value = raw.replace(/^"|"$/g, '').trim()
+    let swap = raw
+    const channel = value.startsWith('#') || ID.test(value) ||
+      (field === 'in' && !value.startsWith('@') && !USER.test(value) && !/\s/.test(value))
+    try {
+      if (!value || value === 'me' || /^<[@#][A-Z0-9]+(\|[^>]*)?>$/.test(value)) { /* already exact */ }
+      else if (channel && ID.test(value)) swap = `<#${value}>`
+      else if (channel) {
+        const c = await oneChannel(api, value, false)
+        swap = `<#${c.id}>`
+        resolved[`${field}:${raw}`] = c.name
+      } else {
+        const p = await onePerson(api, value, false)
+        swap = `<@${p.id}>`
+        resolved[`${field}:${raw}`] = `${p.name}${p.handle ? ' ' + p.handle : ''}`
+      }
+    } catch (e) {
+      if (!(e instanceof SlackError && e.kind === 'USAGE')) throw e
+      // A quoted full name Slack cannot read either: send the handle-like form unchanged.
+      unknown.push(`${field}:${raw}: ${e.message}`)
+    }
+    swaps.push(swap)
+  }
+  let i = 0
+  return { query: query.replace(MODIFIER, (_, space, not, field) => `${space}${not}${field}:${swaps[i++]}`), resolved, unknown }
+}
+
+/** A search that found nothing while names in it were unknown: say so instead of reporting empty. */
+export function unknownNames(unknown: string[]): SlackError {
+  return new SlackError('USAGE', `Nothing found, and these names match no person or channel: ${unknown.join(' | ')}`,
+    undefined, SPELLING, 'slack find NAME')
 }
 
 /** A person (@handle, full name or user ID) or channel (#name or ID) as a conversation ID. Opens the DM if needed. */
