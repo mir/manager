@@ -5,7 +5,7 @@ import type { Args, Command, Result } from './cli.ts'
 import { WORK } from './config.ts'
 import { ToolError, readText, requireTool, run } from './core.ts'
 import { capture, place, read } from './panes.ts'
-import { launch, locked } from './resume.ts'
+import { INBOX, launch, locked } from './resume.ts'
 import { config } from './sessions.ts'
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -56,7 +56,7 @@ async function delegate({ positionals: [project, name, file], flags }: Args): Pr
   const address = agent === 'claude' ? await manager() : null
   const prompt = `# Delegated task: ${name}\n\n${brief}\n\n${reporting(address)}`
   const id = randomUUID()
-  const command = agent === 'claude' ? ['claude', '-n', name, '--session-id', id, prompt] : ['codex', prompt]
+  const command = agent === 'claude' ? ['claude', ...INBOX, '-n', name, '--session-id', id, prompt] : ['codex', prompt]
   const plan = { project, name, agent, cwd, rex_session: project, report_to: address, prompt }
 
   return locked(async () => {

@@ -108,6 +108,7 @@ and ~/.codex/sessions/**/*.jsonl. CLAUDE_CONFIG_DIR and CODEX_HOME override the 
     options: { 'dry-run': { type: 'boolean', help: 'Check ownership and preview the action without opening or focusing a window' } },
     help: `Use a session ID or at least its first 8 characters from mgr sessions TEXT.
 Resumes only one copy and sends no prompt. Model and permission flags of the first start are omitted.
+A Claude agent accepts SendMessage without asking (crossSessionInbound: accept), as with mgr delegate.
 If it refuses, report why and respect the safety check.`,
   },
 ]
