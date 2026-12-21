@@ -90,7 +90,7 @@ function checkAccount(api: Slack, d: Json): void {
   // Legacy drafts have neither field. Every newly created or revised draft records both.
   if (('user' in d || 'team' in d) && (d.user !== api.me || d.team !== TEAM))
     throw new SlackError('USAGE', 'This draft belongs to another Slack account', undefined,
-      'With approval, run slack setup login and sign in to the original account, then run slack setup wait.')
+      'With approval, run slack setup logout, then slack setup login --wait --timeout 300, and sign in to the original account.')
 }
 
 export function drafts(path = STATE): Promise<Json> {

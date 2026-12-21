@@ -40,14 +40,14 @@ Use the Rex skill for terminal and multiplexing management.
 
 ## Connections
 
-For "connect everything", run `mgr connect`, then sign in to what is missing in one go: one question to the user, then every browser approval together.
+For "connect everything", run `mgr connect`, then ask the user once to approve every missing sign-in. Then do them one at a time, in the order below, and confirm each with its check before starting the next. Each one shows the user something in their browser: say at once what it is and where, such as "a separate Chrome window titled Slack" or "the GitLab token page in your browser".
 
 | Service | Use | Check | Sign in |
 |---|---|---|---|
-| Jira | `acli` | `acli jira auth status` | atlassian skill: `acli jira auth login --web` in a Rex pane, choose the company site |
+| Jira | `acli` | `acli jira auth status` | atlassian skill: `acli jira auth login --web --site SITE` in a Rex pane |
 | Confluence | Atlassian MCP server | its tools are listed | user runs `/mcp` |
-| GitLab | `glab` | `glab auth status` | gitlab skill: `glab auth login` with every prompt as a flag, the company host, https |
-| Slack | `slack` | `slack doctor` | `slack setup login`, then `slack setup wait` |
+| GitLab | `glab` | `glab auth status --hostname HOST` | gitlab skill: personal access token from the prefilled token page, `pbpaste \| glab auth login --hostname HOST --stdin`, then `glab config set host HOST -g` |
+| Slack | `slack` | `slack doctor` | `slack setup login --wait --timeout 300` in the background; follow the `state` it reports |
 | Google Calendar, Docs, Drive, Sheets, Slides | claude.ai connectors | their tools are listed | their `authenticate` tool |
 | Gmail | none | | no connector exists; say so |
 | Company MCP servers | `company-mcp` skill | | `/plugin`, then `/mcp` |

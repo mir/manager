@@ -14,14 +14,27 @@ If the user or their setup names one of the two, use that one. Otherwise use wha
 
 ## Signing in to glab
 
-Ask the user first, because it opens a browser sign-in. Without flags `glab auth login` asks several questions, and its SSH host defaults to `github.com`. Answer all of them with flags, so only the browser approval remains:
+Ask the user first. Use the company host (HOST below), never the gitlab.com default.
 
-```sh
-glab auth login --hostname HOST --web --api-host HOST --ssh-hostname HOST \
-  --api-protocol https --git-protocol https --container-registry-domains HOST
-```
+1. **Version.** `glab --version`. Before 1.100, glab asks for the API and SSH host despite the flags below: suggest `brew upgrade glab` first.
+2. **Token page.** Self-hosted GitLab often has no OAuth application for glab, and `--web` then fails with "Set 'client_id' first". So sign in with a personal access token. Open the prefilled page in the user's browser:
 
-Use `--git-protocol ssh` if the user pushes over SSH. If the instance has no built-in OAuth application, glab needs `glab config set client_id ID -g --host HOST` first; ask the user for the ID. The command still waits for the browser, so run it as described in "Commands that ask questions", tell the user to approve access in the browser, and check `glab auth status` when it ends. To sign out: `glab auth logout --hostname HOST`.
+   ```sh
+   open 'https://HOST/-/user_settings/personal_access_tokens?name=glab-cli&scopes=api,write_repository'
+   ```
+
+   Tell the user to set an expiry date, click *Create token*, copy the token, and say when it's copied. Don't ask them to paste it into the chat.
+3. **Sign in from the clipboard**, then clear it. The token never shows up in the chat or in a file:
+
+   ```sh
+   pbpaste | glab auth login --hostname HOST --api-protocol https --git-protocol https --stdin && pbcopy < /dev/null
+   ```
+
+   Use `--git-protocol ssh` if the user pushes over SSH. Recent glab stores the token in the system keyring; never add `--insecure-storage`.
+4. **Default host.** `glab config set host HOST -g`. Otherwise commands outside a checkout, such as `glab mr list -g GROUP`, go to gitlab.com and fail as if signed out.
+5. **Check.** `glab auth status --hostname HOST` and one real call, such as `glab mr list -g GROUP --author=@me`.
+
+If the instance has an OAuth application, `--web` also works: `glab config set client_id ID -g --host HOST` (ask the GitLab admins for the ID), then `glab auth login --hostname HOST --web --api-host HOST --ssh-hostname HOST --api-protocol https --git-protocol https --container-registry-domains HOST` in a pane you can answer (see below). To sign out: `glab auth logout --hostname HOST`.
 
 ## Commands that ask questions
 

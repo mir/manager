@@ -170,10 +170,12 @@ function failed(name: string, reason: string, stderr: string, kind = 'COMMAND'):
   const verify = Object.hasOwn(checks, name) ? checks[name] : name + ' --version'
   const detail = name + ' ' + reason
   const problem = (kind: string, fix: string) => new ToolError(detail, fix, kind, verify)
-  if (name === 'glab' && /\b401\b|unauthori[sz]ed|glab auth login/i.test(stderr))
-    return problem('AUTH', 'Sign in with glab auth login --web, answering its prompts with flags (gitlab skill, "Signing in to glab").')
+  // After sign-in glab may still default to gitlab.com, which looks like being signed out or a missing group.
+  if (name === 'glab' && /\b40[14]\b|unauthori[sz]ed|not found|glab auth login/i.test(stderr))
+    return problem('AUTH', 'First check glab config get host: if it is not the company host, run glab config set host HOST -g. ' +
+      'Only if glab auth status --hostname HOST fails, sign in with a personal access token (gitlab skill, "Signing in to glab").')
   if (name === 'acli' && /unauthori[sz]ed|auth login/i.test(stderr))
-    return problem('AUTH', 'Sign in with acli jira auth login --web (or acli confluence auth login --web) in a terminal you can answer: it asks for the site (atlassian skill).')
+    return problem('AUTH', 'Sign in with acli jira auth login --web --site SITE (or acli confluence auth login --web --site SITE): atlassian skill, "Signing in to acli".')
   if (name === 'rex') {
     if (/socket|connect|server|dial unix|rex_server/i.test(stderr))
       return problem('SERVER', 'Launch Rex and check that REX_SERVER points to a running Rex server.')
@@ -181,6 +183,8 @@ function failed(name: string, reason: string, stderr: string, kind = 'COMMAND'):
   }
   if (name === 'git' && /authentication failed|permission denied|could not read username/i.test(stderr))
     return problem('AUTH', 'Check repository access and your SSH key or Git credential helper in this checkout.')
+  if (name === 'make' && /no rule to make target/i.test(stderr))
+    return problem(kind, 'The checkout lacks this make target, usually because it is on an old branch: rebase it on the default branch (or use an up-to-date checkout) and retry.')
   if (name === 'make') return problem(kind, 'Check the project checkout, its Makefile and local development prerequisites.')
   return problem(kind, 'Check the tool and project configuration. Verify any changes before retrying.')
 }
