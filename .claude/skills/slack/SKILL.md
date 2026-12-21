@@ -17,8 +17,8 @@ There is no Slack app or bot. `slack` calls Slack as you from a dedicated Google
    { "slack": { "team": "T0123ABCD" } }
    ```
 
-2. Check `slack setup status`. With the user's explicit approval, `slack setup login` opens a visible window. Tell the user to complete SSO there and leave the window open.
-3. Run `slack setup wait` right away. It watches the window and switches back to headless mode once Slack has loaded, so the user doesn't need to report back. It gives up after 100 seconds (`--timeout` up to 600) to fit a 2-minute tool timeout; then ask whether sign-in is done and run it again.
+2. Check `slack setup status`. Each answer names a `state` (signed-in, waiting-in-window, window-closed, signed-out, stopped) and the next step: follow it, and never start a new sign-in without checking the state first.
+3. With the user's explicit approval, run `slack setup login --wait --timeout 300` in the background. If the profile is already signed in it opens nothing and returns signed-in. Otherwise tell the user at once: a separate Chrome window titled Slack opens (a second Chrome icon in the Dock), sign in there, choose "use Slack in your browser" if Slack offers its app, and the window may be closed once Slack has loaded. The command ends signed-in on its own, also when the window was closed, or says the window was closed too early or it timed out. Then ask the user and act on the state it reports.
 4. Verify with `slack doctor`.
 
 To sign these tools out of Slack, for example to test setup from scratch, run `slack setup logout`. It shows what it would do; after the user approves, repeat with `--confirm`. It quits the dedicated Chrome and deletes its profile, and leaves the user's own Chrome alone.

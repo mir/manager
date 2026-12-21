@@ -22,7 +22,7 @@ export const EXIT: Record<string, number> = {
 
 export const fixes: Record<string, string> = {
   USAGE: 'See `slack COMMAND --help`.',
-  TOKEN_EXPIRED: 'With approval, run `slack setup login`. Sign in yourself in the dedicated Chrome window, then run `slack setup wait`.',
+  TOKEN_EXPIRED: 'With approval, run `slack setup login --wait --timeout 300` in the background and tell the user a separate Chrome window titled Slack opens for sign-in.',
   RATE_LIMITED: 'Wait as directed before retrying reads. Narrow --since or --limit if it repeats.',
   NETWORK: 'Check the network, VPN and Slack status before retrying reads.',
   API_CHANGED: 'Check the workspace and recent errors in ~/.local/state/slack-api/errors.jsonl. See `slack doctor --help`.',

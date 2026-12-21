@@ -33,7 +33,7 @@ Optional. All skills of this collection read one file, `~/.config/agent-skills/c
     },
     "plugins": ["~/work/my-company-plugin/index.ts"],
     "connections": {
-      "Confluence": { "check": ["acli", "confluence", "auth", "status"], "signIn": "acli confluence auth login --web" }
+      "Confluence": { "check": ["acli", "confluence", "auth", "status"], "signIn": "acli confluence auth login --web --site SITE" }
     }
   }
 }

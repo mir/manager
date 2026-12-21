@@ -21,13 +21,13 @@ Which one to use:
 
 ## Signing in to acli
 
-Ask the user first, because it opens a browser sign-in. `acli jira auth login --web` has two steps: the user approves access in the browser, then the command asks in the terminal which site to use. So run it as described in "Commands that ask questions" below:
+Ask the user first, because it opens a browser sign-in. After the browser approval, `acli jira auth login --web` asks in the terminal which site to use; `--site` answers that in advance. SITE is the company's Atlassian host, such as `example.atlassian.net`: take it from the user's settings or Jira links, or ask.
 
-1. Start `acli jira auth login --web` and tell the user to approve access in the browser tab that opens.
-2. Read the screen every few seconds until the site question appears. Choose the company's Atlassian site with `down` and `enter`. If several sites are listed and it isn't clear which one, ask the user.
+1. Start `acli jira auth login --web --site SITE` as described in "Commands that ask questions" below, and tell the user to approve access in the browser tab that opens.
+2. Read the screen every few seconds. If a site question still appears, choose SITE with `down` and `enter`.
 3. Check `acli jira auth status`.
 
-Confluence is a separate sign-in: `acli confluence auth login --web`, the same way. To sign out: `acli jira auth logout`.
+Confluence is a separate sign-in: `acli confluence auth login --web --site SITE`, the same way. To sign out: `acli jira auth logout`.
 
 ## Commands that ask questions
 

@@ -10,8 +10,11 @@ import { SlackError, TEAM } from './slack_base.ts'
 const profile = join(HOME, 'Library/Application Support/Slack Agents')
 const endpoint = join(profile, 'DevToolsActivePort')
 const workspace = `https://app.slack.com/client/${TEAM}`
-const signIn = 'Sign in yourself in the dedicated Slack window and leave it open. Run `slack setup wait`: it returns to headless mode once Slack loads.'
-const login = 'With approval, run `slack setup login`. ' + signIn
+// The window opens as a second Chrome icon in the Dock. Slack may offer its desktop app first.
+const where = 'A separate Chrome window titled Slack opens in front (a second Chrome icon in the Dock). ' +
+  'Sign in there; if Slack offers the desktop app, choose "use Slack in your browser". The window may be closed after Slack loads.'
+const signIn = where + ' Run `slack setup wait` (in the background, --timeout 300): it switches to headless mode once Slack loads.'
+const login = 'With approval, run `slack setup login --wait --timeout 300` in the background. ' + where
 const recover = 'Check only the dedicated Slack Agents profile. Quit that instance cleanly, then run `slack setup start`.'
 const loading = 'Wait a few seconds and check `slack setup status`. If loading persists, check your network or VPN.'
 
@@ -38,7 +41,7 @@ function chrome(create = false): string {
   try {
     let dir = fs.lstatSync(profile, { throwIfNoEntry: false })
     if (!dir) {
-      if (!create) throw problem('The dedicated Slack Chrome profile is missing', login)
+      if (!create) throw problem('The dedicated Slack Chrome profile is missing (state: signed-out)', login)
       fs.mkdirSync(profile, { recursive: true, mode: 0o700 })
       dir = fs.lstatSync(profile)
     }
@@ -157,9 +160,23 @@ function cdp(ws: string, command: 'Browser.close' | { expression: string, method
 }
 
 function locked(): boolean {
-  // Chrome's SingletonLock is normally a dangling symlink.
-  try { return !!fs.lstatSync(join(profile, 'SingletonLock'), { throwIfNoEntry: false }) }
-  catch { throw problem('Cannot check the dedicated profile lock', recover) }
+  // Chrome's SingletonLock is normally a dangling symlink to HOST-PID. Chrome leaves it behind when it
+  // crashes or is killed; a lock whose process is gone is stale and would block every start.
+  const lock = join(profile, 'SingletonLock')
+  try {
+    if (!fs.lstatSync(lock, { throwIfNoEntry: false })) return false
+    const pid = Number(/-(\d+)$/.exec(fs.readlinkSync(lock))?.[1])
+    if (pid > 0 && !alive(pid)) {
+      fs.unlinkSync(lock)
+      return false
+    }
+    return true
+  } catch { throw problem('Cannot check the dedicated profile lock', recover) }
+}
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH' }
 }
 
 async function stop(instance: Browser): Promise<void> {
@@ -193,36 +210,89 @@ async function launch(app: string, headed: boolean): Promise<Browser> {
     const b = await browser()
     if (!b) continue
     if (b.headless === headed) throw problem('Slack Chrome started in the wrong mode', recover)
-    if (headed || b.tab || b.pages.some(p => p.url && p.url !== 'about:blank')) return b
+    if (headed) return front(app, b)
+    if (b.tab || b.pages.some(p => p.url && p.url !== 'about:blank')) return b
   }
   throw problem('Slack Chrome did not finish starting in 15s', loading)
 }
 
+// A Chrome started by a background process can open behind other windows. Opening the same profile again hands
+// a blank tab to the running instance, which activates it; that tab is then closed. Best effort only.
+async function front(app: string, b: Browser): Promise<Browser> {
+  try {
+    childProcess.execFileSync('/usr/bin/open', ['-na', app, '--args', `--user-data-dir=${profile}`, 'about:blank'],
+      { timeout: 10000, stdio: 'ignore' })
+    for (let i = 0; i < 20; i++) {
+      await wait(250)
+      const now = await browser()
+      const blank = now?.pages.find(p => p.url === 'about:blank' && !b.pages.some(old => old.id === p.id))
+      if (!now || !blank) continue
+      const port = new URL(now.ws).port
+      await new Promise(done => http.get({ host: '127.0.0.1', port, path: `/json/close/${blank.id}`, agent: false,
+        signal: AbortSignal.timeout(3000) }, res => res.resume().on('end', done)).on('error', done))
+      break
+    }
+  } catch { /* The window still works when it stays behind; the message names the Dock icon. */ }
+  return await browser() ?? b
+}
+
+// After a launch the tab first shows the bare workspace URL. It then either loads a channel (signed in)
+// or redirects to a sign-in page, so only a URL below the workspace proves sign-in.
+const loaded = (b?: Browser) => !!b?.tab?.url.startsWith(workspace + '/')
+const pending = (b: Browser) => b.pages.some(p => /^https:\/\/app\.slack\.com\/client(\/T\w+)?\/?$/.test(p.url))
+
+async function settle(b: Browser): Promise<Browser> {
+  for (let i = 0; i < 60 && !loaded(b) && pending(b); i++) {
+    await wait(250)
+    b = await browser() ?? b
+  }
+  return b
+}
+
+const signedInHeadless = (b?: Browser) => !!b && b.headless && loaded(b)
+
 function headlessTab(b?: Browser): Json {
-  if (!b) throw problem('The dedicated Slack Chrome profile is stopped', 'Run `slack setup start`.')
-  if (!b.headless) throw problem('Slack Chrome is headed for manual sign-in', signIn)
+  if (!b) throw problem('The dedicated Slack Chrome profile is stopped (state: stopped)', 'Run `slack setup start`. It opens no window and says whether sign-in is still needed.')
+  if (!b.headless) throw problem('Slack Chrome is open for manual sign-in (state: waiting-in-window)', signIn)
   if (b.tab) return b.tab
   if (b.pages.every(p => !p.url || p.url === 'about:blank' || /^https:\/\/app\.slack\.com\/client\/?$/.test(p.url))) {
     throw problem('The Slack tab is still loading', loading)
   }
-  throw new SlackError('TOKEN_EXPIRED', `No signed-in Slack tab for workspace ${TEAM}`)
+  throw new SlackError('TOKEN_EXPIRED', `No signed-in Slack tab for workspace ${TEAM} (state: signed-out)`)
 }
 
 const signedIn = (b?: Browser) => !!b && !b.headless && !!b.tab?.url.startsWith(workspace + '/')
 
 // Polls the headed sign-in window and switches to headless once the workspace has loaded twice in a row.
+// A closed window is fine when the profile is signed in: the headless check below decides.
 async function waitForSignIn(seconds: number): Promise<Json> {
-  chrome()
+  const app = chrome()
   let seen = 0
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(3000)) {
     const b = await browser()
     if (b?.headless) return setup('status')
-    if (!b) throw problem('The Slack sign-in window is closed', login)
+    if (!b) return afterClose(app)
+    // On macOS Chrome keeps running when its last window is closed.
+    if (!b.pages.length) { await quit(b); return afterClose(app) }
     seen = signedIn(b) ? seen + 1 : 0
     if (seen >= 2) return setup('resume')
   }
-  throw problem(`Still waiting for Slack sign-in after ${seconds}s`, 'Ask the user whether sign-in is done, then run `slack setup wait` again.')
+  throw new SlackError('BROWSER', `Still waiting for Slack sign-in after ${seconds}s (state: waiting-in-window)`, undefined,
+    'Ask the user whether the window is visible and sign-in is done. ' + where + ' Then run `slack setup wait` again.')
 }
+
+async function afterClose(app: string): Promise<Json> {
+  for (let i = 0; i < 20 && locked(); i++) await wait(250)
+  const b = await settle(await launch(app, false))
+  if (signedInHeadless(b)) return signedInResult('The sign-in window was closed after Slack loaded.')
+  throw new SlackError('TOKEN_EXPIRED', 'The sign-in window was closed before Slack finished signing in (state: window-closed)', undefined,
+    'Tell the user the window closed too early. ' + login)
+}
+
+const signedInResult = (note?: string): Json => ({
+  mode: 'headless', state: 'signed-in', team: TEAM, ...(note ? { note } : {}),
+  next: 'Run `slack doctor` to verify sign-in and read access.',
+})
 
 // Signs these tools out of Slack: quits the dedicated Chrome and deletes its profile. The user's own Chrome is untouched.
 async function logout(confirm: boolean): Promise<Json> {
@@ -239,26 +309,42 @@ async function logout(confirm: boolean): Promise<Json> {
   return { mode: 'signed-out', next: login }
 }
 
-export async function setup(action: string, options: { timeout?: number, confirm?: boolean } = {}): Promise<Json> {
+export async function setup(action: string, options: { timeout?: number, confirm?: boolean, wait?: boolean } = {}): Promise<Json> {
   if (!['status', 'login', 'wait', 'resume', 'start', 'logout'].includes(action)) {
     throw new SlackError('USAGE', 'Expected status, login, wait, resume, start or logout', undefined, 'See `slack setup --help`.')
   }
-  if (action === 'wait') return waitForSignIn(options.timeout ?? 100)
+  const timeout = options.timeout ?? 100
+  if (action === 'wait') return waitForSignIn(timeout)
   if (action === 'logout') return logout(!!options.confirm)
   const headed = action === 'login'
   const app = chrome(headed)
   let b = await browser()
+  if (headed) {
+    // A signed-in profile needs no window, even when the user asks again after closing one.
+    if (!b) b = await settle(await launch(app, false))
+    if (signedInHeadless(b)) return signedInResult('Already signed in; no window was opened.')
+    // A headless instance holds no user work, so it may quit even on an SSO redirect.
+    if (b?.headless) { await quit(b); b = undefined }
+    if (b && !b.headless) {
+      await front(app, b)
+      return options.wait ? waitForSignIn(timeout) : { mode: 'headed', state: 'waiting-in-window', team: TEAM, next: signIn }
+    }
+  }
   if (b && ((headed && b.headless) || (action === 'resume' && !b.headless))) {
     if (!headed && !signedIn(b)) {
-      throw problem(`Waiting for Slack sign-in to ${TEAM}`, signIn)
+      throw problem(`Waiting for Slack sign-in to ${TEAM} (state: waiting-in-window)`, signIn)
     }
     await stop(b)
     b = undefined
   }
   if (!b && action !== 'status') b = await launch(app, headed)
-  if (b && !b.headless && (headed || action === 'status')) return { mode: 'headed', team: TEAM, next: signIn }
+  if (b && !b.headless && (headed || action === 'status')) {
+    if (headed && options.wait) return waitForSignIn(timeout)
+    return { mode: 'headed', state: 'waiting-in-window', team: TEAM, next: signIn }
+  }
+  if (b && action !== 'status') b = await settle(b)
   headlessTab(b)
-  return { mode: 'headless', team: TEAM, next: 'Run `slack doctor` to verify sign-in and read access.' }
+  return signedInResult()
 }
 
 // Re-check location inside the tab in case it navigated after discovery. Credentials stay

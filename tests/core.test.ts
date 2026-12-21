@@ -58,3 +58,23 @@ test('Slack paging fails on a missing cursor, or returns the partial list when a
   assert.match(why[1], /repeated a page/)
   assert.match(why[2], /more than 1 pages/)
 })
+
+// A fake tool with the given name that fails with this message on stderr.
+async function failure(name: string, stderr: string): Promise<InstanceType<typeof ToolError>> {
+  const path = join(dir, name)
+  writeFileSync(path, `#!/bin/sh\necho '${stderr}' >&2\nexit 2\n`, { mode: 0o755 })
+  const { run } = await import('../.claude/skills/rex-orchestrator/scripts/core.ts')
+  return run(path, []).then(() => assert.fail('expected a failure'), (error: InstanceType<typeof ToolError>) => error)
+}
+
+test('glab failures point at the default host before a new sign-in', async () => {
+  const error = await failure('glab', 'ERROR: 404 Not Found')
+  assert.equal(error.kind, 'AUTH')
+  assert.match(error.fix, /^First check glab config get host/)
+  assert.match(error.fix, /personal access token/)
+})
+
+test('a missing make target says to rebase the checkout', async () => {
+  const error = await failure('make', "make: *** No rule to make target deploy.  Stop.")
+  assert.match(error.fix, /rebase it on the default branch/)
+})

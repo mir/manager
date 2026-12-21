@@ -113,20 +113,22 @@ export const commands: Command[] = [
   command({
     name: 'setup', usage: '[status|login|wait|resume|start|logout]', max: 1,
     options: {
-      timeout: { type: 'integer', min: 10, max: 600, default: 100, value: 'SECONDS', help: 'wait: give up after this long. The default fits a 2-minute tool timeout' },
+      timeout: { type: 'integer', min: 10, max: 600, default: 100, value: 'SECONDS', help: 'wait, login --wait: give up after this long. Over 100s, run it in the background' },
+      wait: { type: 'boolean', help: 'login: keep watching the window until Slack loads, as slack setup wait does' },
       confirm: { type: 'boolean', help: 'logout: really sign out. Without it, logout only shows what it would do' },
     },
     summary: 'Check the dedicated Slack Chrome profile or manage sign-in',
     help: `status (default) checks the dedicated profile without starting Chrome.
-Only after explicit consent, run slack setup login to open a visible Chrome window.
-The user signs in there. Never ask for credentials, cookies or tokens.
-Then run slack setup wait. It watches the window and returns to headless mode once Slack has loaded.
-If it times out, ask the user whether sign-in is done and run it again.
-resume does the same switch at once, after the user confirms sign-in.
-Use slack setup start if the signed-in profile stopped. Verify with slack doctor.
+Every answer names a state: signed-in, waiting-in-window, window-closed, signed-out or stopped, and the next step.
+Only after explicit consent, run slack setup login --wait --timeout 300 in the background.
+If the profile is already signed in it opens no window. Otherwise it opens a separate Chrome window titled Slack
+in front (a second Chrome icon in the Dock); tell the user so. The user signs in there and may close it once Slack loads.
+Never ask for credentials, cookies or tokens. It ends signed-in, or says the window closed too early or it timed out.
+wait watches an open window the same way; resume switches at once after the user confirms sign-in.
+start starts the signed-in profile headless when it stopped. Verify with slack doctor.
 logout quits the dedicated Chrome and deletes its profile. It previews first; repeat with --confirm after approval.`,
     run: ({ positionals: [action = 'status'], flags }) =>
-      setup(action, { timeout: Number(flags.timeout), confirm: flags.confirm === true }),
+      setup(action, { timeout: Number(flags.timeout), confirm: flags.confirm === true, wait: flags.wait === true }),
   }),
   command({
     name: 'activity', summary: 'Everything unread in the Activity tab now',

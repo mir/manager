@@ -12,11 +12,11 @@ export type Connection = { check: string[], signIn: string, json?: boolean }
 function builtIn(): Record<string, Connection> {
   const found: Record<string, Connection> = {}
   if (which('acli')) found.Jira = { check: ['acli', 'jira', 'auth', 'status'],
-    signIn: 'atlassian skill, "Signing in to acli": acli jira auth login --web in a pane you can answer' }
+    signIn: 'acli jira auth login --web --site SITE in a pane you can answer (atlassian skill, "Signing in to acli")' }
   if (which('glab')) found.GitLab = { check: ['glab', 'auth', 'status'],
-    signIn: 'gitlab skill, "Signing in to glab": glab auth login with every prompt answered by flags' }
+    signIn: 'personal access token from the prefilled token page, then pbpaste | glab auth login --hostname HOST --stdin and glab config set host HOST -g (gitlab skill, "Signing in to glab")' }
   if (section('slack')) {
-    try { found.Slack = { check: [slackCommand(), 'doctor'], signIn: 'slack skill: slack setup login, then slack setup wait', json: true } }
+    try { found.Slack = { check: [slackCommand(), 'doctor'], signIn: 'slack setup login --wait --timeout 300 in the background; a separate Chrome window titled Slack opens (slack skill)', json: true } }
     catch { /* Reported by mgr status when Slack is configured but the command is missing. */ }
   }
   return found
@@ -59,5 +59,5 @@ export const commands: Command[] = [{
 It changes nothing and opens no browser. Ask the user before any sign-in.
 Built in, when installed: acli (Jira), glab (GitLab) and the slack skill (Slack).
 Add or replace checks under connections in the settings, each a check command and how to sign in:
-  "connections": { "Confluence": { "check": ["acli", "confluence", "auth", "status"], "signIn": "acli confluence auth login --web" } }`,
+  "connections": { "Confluence": { "check": ["acli", "confluence", "auth", "status"], "signIn": "acli confluence auth login --web --site SITE" } }`,
 }]
