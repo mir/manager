@@ -43,7 +43,7 @@ because that looks like a message from the user.`
     : 'Leave the report as your final message here. The manager reads this pane.'
   return `## Reporting back
 Report when you finish, when you are blocked and when you need a decision. ${how}
-Put the answer first, then links, what you verified and what you could not verify. Stay under 150 words.
+Put the answer first, then links, what you verified and what you could not verify. Include only what the manager needs to act on.
 If the user changes the task here, include their words in the report.`
 }
 

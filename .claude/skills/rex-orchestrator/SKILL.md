@@ -53,7 +53,7 @@ For "how is it going" and similar, run `mgr status` first. Then look closer only
 
 ## Sign-ins
 
-When the user asks to connect things, or a source in `mgr status` is NOT READ because of a sign-in, run `mgr connect`. It lists every missing sign-in at once. Ask once, then sign in to all of them following each skill's sign-in section, so the user approves the browser tabs in one go. Commands that ask questions need a pane you can read, as those sections describe.
+When the user asks to connect things, or a source in `mgr status` is NOT READ because of a sign-in, run `mgr connect`. It lists every missing sign-in at once. Ask once for all of them, then do them one at a time, following each skill's sign-in section, and confirm each with its check before starting the next. Commands that ask questions need a pane you can read, as those sections describe.
 
 ## Delegation
 
