@@ -35,6 +35,8 @@ function fake(history: Json[] = []) {
       if (method === 'conversations.open') return { ok: true, channel: { id: DM } }
       if (method === 'conversations.history') return { ok: true, messages: history }
       if (method === 'chat.postMessage') return { ok: true, ts: '1800000002.000000' }
+      if (method === 'users.info') return { ok: true, user: { id: params.user, real_name: params.user === ME ? 'Me' : 'Ann Lee' } }
+      if (method === 'conversations.info') return { ok: true, channel: { id: DM, is_im: true, user: ANN } }
       throw new Error('unexpected ' + method)
     },
   }
@@ -53,7 +55,7 @@ test('a person or channel name resolves to exactly one conversation', async () =
 test('a new message is drafted, then posted outside any thread', async () => {
   const state = join(dir, 'new', 'state.json')
   const seen = [{ ts: '1800000000.000000', user: ANN }]
-  const made = await draft('Ann Lee', text, fake(seen).api, state)
+  const made = await draft('Ann Lee', text, {}, fake(seen).api, state)
   assert.deepEqual(made.draft, {
     id: 'D1', version: 1, conversation: DM, seen: '1800000000', to: 'Ann Lee', text: 'Thank you', user: ME, team: TEAM,
   })
@@ -68,7 +70,7 @@ test('a new message is drafted, then posted outside any thread', async () => {
 
 test('a new message is not posted after the other person wrote', async () => {
   const state = join(dir, 'stale', 'state.json')
-  await draft('@ann', text, fake([{ ts: '1800000000.000000', user: ANN }]).api, state)
+  await draft('@ann', text, {}, fake([{ ts: '1800000000.000000', user: ANN }]).api, state)
   const { api, calls } = fake([{ ts: '1800000005.000000', user: ANN }, { ts: '1800000000.000000', user: ANN }])
   await assert.rejects(post('D1', '1', api, state), /Ann Lee wrote since the draft/)
   assert.ok(!calls.some(([m]) => m === 'chat.postMessage'))

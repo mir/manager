@@ -11,6 +11,7 @@ import { conversation, find } from './slack_find.ts'
 import { markActivity } from './slack_mark_activity.ts'
 import { markRead, react } from './slack_marks.ts'
 import { MENTIONS, Reader, checkLink, since } from './slack_read.ts'
+import { TRIM, TRIM_HELP, trim, trimOptions, trimmed } from './slack_trim.ts'
 
 function logFailure(command: string, kind: string, method?: string): void {
   // Persist only a diagnostic index. No message bodies, URLs, arguments or exception text.
@@ -25,7 +26,7 @@ function failure(command: string, cause: unknown): Result {
   const e = cause instanceof ToolError ? cause : new SlackError('BUG', 'Unexpected Slack command failure')
   const method = e instanceof SlackError ? e.method : undefined
   let fix = e.fix.replace('slack COMMAND', 'slack ' + command)
-  if (['post', 'react'].includes(command) && !['USAGE', 'BLOCKED'].includes(e.kind))
+  if (['post', 'react'].includes(command) && !['USAGE', 'BLOCKED', 'UPLOAD'].includes(e.kind))
     fix += command === 'post' ? ' Check the conversation for the message before any retry.' : ' Check the message for the reaction before any retry.'
   try { logFailure(command, e.kind, method) }
   catch { fix += ' Could not write the error log. Check permissions on ~/.local/state/slack-api.' }
@@ -134,13 +135,17 @@ logout quits the dedicated Chrome and deletes its profile. It previews first; re
       setup(action, { timeout: Number(flags.timeout), confirm: flags.confirm === true, wait: flags.wait === true }),
   }),
   command({
-    name: 'activity', summary: 'Everything unread in the Activity tab now',
+    name: 'activity', options: TRIM, summary: 'Everything unread in the Activity tab now',
     help: `Includes older unread items. Only EMPTY means Activity is clear.
 Slack excludes some channel, DM and app messages from Activity.
 badge sums the byType counters. One item can bundle several messages.
 Only the last five are shown for each of the newest 40 items. Mentions in one thread can be separate items.
-An item with a note is still unread even if its text is unavailable.`,
-    run: async () => new Activity(await new Slack().init()).activity(),
+An item with a note is still unread even if its text is unavailable.
+${TRIM_HELP}`,
+    run: async ({ flags }) => {
+      const how = trimOptions(flags)
+      return trimmed(await new Activity(await new Slack().init()).activity(), how)
+    },
   }),
   command({
     name: 'search', usage: '[QUERY]', max: 1, options: {
@@ -151,6 +156,7 @@ An item with a note is still unread even if its text is unavailable.`,
       sort: { type: 'string', choices: ['newest', 'relevance'], default: 'newest', help: 'Newest first, or best matches first' },
       humans: { type: 'boolean', help: 'Leave out messages from bots and apps' },
       threads: { type: 'boolean', help: 'Group matches by thread and show each thread around them. Best for "what was decided about X"' },
+      ...TRIM,
     },
     summary: 'Search messages by words, people, channels and time',
     help: `QUERY takes Slack search syntax. Names in from:, to:, in: and with: are checked and turned into IDs,
@@ -159,16 +165,18 @@ Quote full names inside the query: from:"Ann Lee". --from and --in take names wi
 EMPTY means Slack has no match for this exact query, not that the topic never came up: try other words or --sort relevance.
   slack search 'rate limit' --from 'Ann Lee' --in '#general' --since 7d
   slack search 'release date' --threads --sort relevance
-  slack search 'from:"Ann Lee" in:#general rate limit'`,
+  slack search 'from:"Ann Lee" in:#general rate limit'
+${TRIM_HELP}`,
     run: async ({ positionals: [query = ''], flags }) => {
       const from = flags.from as string[] | undefined, where = flags.in as string[] | undefined
       if (!query.trim() && !from?.length && !where?.length)
         throw new SlackError('USAGE', 'Give words to search for, --from or --in')
-      return new Reader(await new Slack().init()).search(query, {
+      const how = trimOptions(flags)
+      return trimmed(await new Reader(await new Slack().init()).search(query, {
         limit: Number(flags.limit), sort: String(flags.sort), from, in: where,
         since: flags.since === undefined ? undefined : since(String(flags.since)),
         humans: flags.humans === true, threads: flags.threads === true,
-      })
+      }), how)
     },
   }),
   command({
@@ -180,51 +188,79 @@ EMPTY means Slack has no match for this exact query, not that the topic never ca
     run: async ({ positionals: [query], flags }) => find(await new Slack().init(), query, Number(flags.limit)),
   }),
   command({
-    name: 'thread', usage: 'MESSAGE', min: 1, max: 1, summary: 'Read one thread', help: MESSAGE,
-    run: async ({ positionals: [ref] }) => {
+    name: 'thread', usage: 'MESSAGE', min: 1, max: 1, options: TRIM, summary: 'Read one thread', help: `${MESSAGE}\n${TRIM_HELP}`,
+    run: async ({ positionals: [ref], flags }) => {
+      const how = trimOptions(flags)
       const [channel, ts] = target(ref)
       const api = await new Slack().init()
       checkLink(ref, api, channel)
-      return new Reader(api).wholeThread(channel, ts)
+      return trimmed(await new Reader(api).wholeThread(channel, ts), how, true)
     },
   }),
   command({
     name: 'inbox', options: {
       since: { ...SINCE, default: '30m' },
       exclude: { type: 'many', value: 'CHANNEL', help: 'Omit a conversation. Repeat it for more' },
+      ...TRIM,
     },
     summary: 'New DMs, mentions and thread replies within a time window, read or unread',
     help: `Only sources in covered were fully checked. Ordinary channel posts outside mentions
 and followed threads are missing. Use slack history for a channel or slack
-activity for older unread items.`,
+activity for older unread items.
+${TRIM_HELP}`,
     run: async ({ flags }) => {
-      const start = since(String(flags.since))
-      return new Reader(await new Slack().init()).inbox(start, flags.exclude as string[] | undefined)
+      const start = since(String(flags.since)), how = trimOptions(flags)
+      return trimmed(await new Reader(await new Slack().init()).inbox(start, flags.exclude as string[] | undefined), how)
     },
   }),
   command({
-    name: 'history', usage: 'WHO', min: 1, max: 1, options: { limit: LIMIT, since: SINCE },
+    name: 'history', usage: 'WHO', min: 1, max: 1, options: { limit: LIMIT, since: SINCE, ...TRIM },
     summary: 'Latest messages of a channel or of your DM with someone',
     help: `${WHO}
-For a person this is your direct message with them; Slack opens it if it was never used.`,
+For a person this is your direct message with them; Slack opens it if it was never used.
+  slack history 'Ann Lee' --compact --chars 300
+  slack history '#general' --fields time,from,text
+${TRIM_HELP}`,
     run: async ({ positionals: [who], flags }) => {
+      const how = trimOptions(flags)
       const start = flags.since === undefined ? undefined : since(String(flags.since))
       const api = await new Slack(['conversations.open']).init()
       const { channel, to } = await conversation(api, who)
-      return { channel, to, ...await new Reader(api).history(channel, Number(flags.limit), start) }
+      return { channel, to, ...trimmed(await new Reader(api).history(channel, Number(flags.limit), start), how, true) }
     },
   }),
   command({
-    name: 'draft', usage: 'MESSAGE|WHO TEXT_FILE', min: 2, max: 2,
+    name: 'draft', usage: 'MESSAGE|WHO [TEXT_FILE]', min: 1, max: 2, options: {
+      file: { type: 'many', value: 'PATH', help: 'Attach this file. Repeat it for more, up to 10. In a new version it replaces all earlier files' },
+      'no-files': { type: 'boolean', help: 'New version: remove the files' },
+      context: { type: 'integer', max: 50, default: 5, help: 'Also show the last N messages of the conversation or thread, compact' },
+      fields: { ...TRIM.fields, help: 'Only these fields of the messages shown, such as time,from,text' },
+      omit: { ...TRIM.omit, help: 'Leave out these fields of the messages shown' },
+      chars: TRIM.chars,
+    },
     summary: 'Save a thread reply or a new message locally for approval without sending it',
     help: `MESSAGE drafts a reply in its thread. ${MESSAGE}
 WHO drafts a new message, not in a thread: a DM to a person or a post in a channel.
 ${WHO}
-A draft ID, such as D12, makes the next version of that draft.
-TEXT_FILE contains the text. Show the user the exact saved text, recipient, draft ID and version.
+TEXT_FILE contains the text. It can be left out when --file is given.
+A draft ID, such as D12, makes the next version of that draft. It keeps the text or the files you do not give again.
+recent shows what was said last. Fit the text to it, and use --context 20 if that is not enough.
+Files are read now and again when posting: if one changed since, the post stops and needs a new version.
+Show the user the exact saved text, file names, recipient, draft ID and version.
   slack draft 'Ann Lee' thanks.txt
-  slack draft '#general' update.txt`,
-    run: ({ positionals: [ref, file] }) => draft(ref, file),
+  slack draft '#general' update.txt --file report.pdf --file data.csv
+  slack draft 'Ann Lee' --file report.pdf       only the file
+  slack draft D12 --file report-v2.pdf          same text, other file
+  slack draft D12 shorter.txt                   other text, same files
+  slack draft D12 --no-files                    only the text`,
+    run: async ({ positionals: [ref, file], flags }) => {
+      const how = { ...trimOptions(flags), compact: true }
+      const { recent, ...rest } = await draft(ref, file, {
+        files: flags.file as string[] | undefined, noFiles: flags['no-files'] === true, context: Number(flags.context),
+      })
+      const { items, leftOut } = trim(recent, how, true)
+      return { sent: rest.sent, recent: items, ...(leftOut.length && { recentLeftOut: leftOut }), ...rest }
+    },
   }),
   command({
     name: 'drafts', summary: 'List local drafts awaiting approval', run: () => drafts(),
@@ -234,7 +270,8 @@ TEXT_FILE contains the text. Show the user the exact saved text, recipient, draf
     options: { confirm: { type: 'string', value: 'VERSION', help: 'The version whose exact text the user approved' } },
     summary: 'Send an approved draft with --confirm VERSION',
     help: `${APPROVAL} Use slack drafts to find the ID, such as D12.
-New messages from others in the thread or conversation invalidate approval.
+New messages from others in the thread or conversation invalidate approval, and so does a changed file.
+Text and files arrive as one message. An UPLOAD failure means nothing was posted, so the same command can be repeated.
 Check the conversation before retrying an uncertain send.`,
     run: ({ positionals: [id], flags }) => post(id, String(flags.confirm ?? '')),
   }),

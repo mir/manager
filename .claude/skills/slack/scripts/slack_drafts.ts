@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { HOME, readText, redact, type Json } from './core.ts'
 import { SlackError, TEAM, utc } from './slack_base.ts'
-import { Slack, message, target } from './slack_client.ts'
+import { Slack, message, rows, target } from './slack_client.ts'
+import { approvedFiles, describeFiles, sharedMessage, uploadAll, type DraftFile } from './slack_files.ts'
 import { ID, conversation } from './slack_find.ts'
 import { Reader, checkLink, stamp } from './slack_read.ts'
 
@@ -44,7 +45,7 @@ function load(path: string): State {
     if (!Object.hasOwn(state, 'sent')) state.sent = []
     if (!Array.isArray(state.pending_drafts) || !Array.isArray(state.sent) ||
         state.pending_drafts.some(d => !/^D\d+$/.test(d.id) || !Number.isSafeInteger(d.version) ||
-          d.version < 1 || typeof d.text !== 'string' || !d.text.trim() ||
+          d.version < 1 || typeof d.text !== 'string' || !(d.text.trim() || d.files?.length) ||
           (typeof d.thread !== 'string' && !ID.test(d.conversation ?? ''))) ||
         new Set(state.pending_drafts.map(d => d.id)).size !== state.pending_drafts.length)
       throw localError('Invalid draft entries')
@@ -105,17 +106,55 @@ function isMessage(ref: string): boolean {
   try { message(ref); return true } catch { return false }
 }
 
-export async function draft(ref: string, file: string, api = new Slack(['conversations.open']), path = STATE): Promise<Json> {
-  const text = await readText(file, 'message')
+export type DraftOptions = {
+  /** Paths to attach. A new version without this keeps the files of the version before. */
+  files?: string[]
+  noFiles?: boolean
+  /** Show this many latest messages of the conversation or thread. */
+  context?: number
+}
+
+type Parts = { text: string, files: DraftFile[] }
+
+// What a new version does not mention stays as it was, so a file can be swapped without repeating the text.
+function parts(old: Json | undefined, text: string | undefined, files: DraftFile[] | undefined): Parts {
+  const next = { text: text ?? old?.text ?? '', files: files ?? old?.files ?? [] }
+  if (!next.text && !next.files.length)
+    throw new SlackError('USAGE', 'The draft has neither text nor a file', undefined, 'Give TEXT_FILE, --file PATH or both.')
+  return next
+}
+
+export async function draft(ref: string, file: string | undefined, options: DraftOptions = {},
+                            api = new Slack(['conversations.open']), path = STATE): Promise<Json> {
+  if (options.files?.length && options.noFiles) throw new SlackError('USAGE', 'Use either --file or --no-files')
+  const text = file === undefined ? undefined : await readText(file, 'message')
+  const files = options.files?.length ? await describeFiles(options.files) : options.noFiles ? [] : undefined
+  const context = options.context ?? 5
   return locked(path, async state => {
     const old = DRAFT.test(ref) ? pending(state, ref) : undefined
-    if (old ? old.conversation : !isMessage(ref)) return fresh(state, ref, text, old, api, path)
-    return reply(state, ref, text, old, api, path)
+    const what = parts(old, text, files)
+    if (old ? old.conversation : !isMessage(ref)) return fresh(state, ref, what, old, context, api, path)
+    return reply(state, ref, what, old, context, api, path)
   })
 }
 
+// The same end for both kinds of draft: number it, save it and say what to show the user.
+function keep(state: State, path: string, old: Json | undefined, where: Json, { text, files }: Parts, api: Slack, recent: Json[], kind = ''): Json {
+  const id = old?.id ?? `D${state.next_draft_number++}`, version = old ? old.version + 1 : 1
+  const next = { id, version, ...where, text, ...(files.length && { files }), user: api.me, team: TEAM }
+  state.pending_drafts = [...state.pending_drafts.filter(d => d !== old), next]
+  save(path, state)
+  const show = ['text', ...(files.length ? ['file names'] : []), 'recipient', 'ID and version']
+  return {
+    sent: false, recent, draft: next,
+    next: `${kind}Check that the text fits the recent messages: what they already know, their language and tone. ` +
+      `Show the user the exact ${show.slice(0, -1).join(', ')}, and ${show.at(-1)}. ` +
+      `Only after explicit approval here for ${id} version ${version}, run slack post ${id} --confirm ${version}`,
+  }
+}
+
 // A new top-level message in a DM or channel.
-async function fresh(state: State, ref: string, text: string, old: Json | undefined, api: Slack, path: string): Promise<Json> {
+async function fresh(state: State, ref: string, what: Parts, old: Json | undefined, context: number, api: Slack, path: string): Promise<Json> {
   await api.init()
   if (old) checkAccount(api, old)
   const { channel, to } = old ? { channel: old.conversation as string, to: old.to } : await conversation(api, ref)
@@ -123,25 +162,19 @@ async function fresh(state: State, ref: string, text: string, old: Json | undefi
   if (same && same !== old)
     throw new SlackError('USAGE', `${same.id} already waits for ${to}. Use that ID to make its next version`)
   const method = 'conversations.history'
-  const latest = (await api.call(method, { channel, limit: 1 })).messages?.[0]?.ts
-  const id = old?.id ?? `D${state.next_draft_number++}`, version = old ? old.version + 1 : 1
-  const next = {
-    id, version, conversation: channel, seen: latest ? String(stamp(latest, method)) : '0', to, text,
-    user: api.me, team: TEAM,
-  }
-  state.pending_drafts = [...state.pending_drafts.filter(d => d !== old), next]
-  save(path, state)
-  return {
-    sent: false, draft: next,
-    next: `A new message to ${to}, not a thread reply. Show the user the exact text, recipient, ID and version. Only after explicit approval here for ${id} version ${version}, run slack post ${id} --confirm ${version}`,
-  }
+  const latest = rows(await api.call(method, { channel, limit: Math.max(1, context) }), 'messages', method)
+  const seen = latest.length ? String(stamp(latest[0].ts, method)) : '0'
+  const reader = new Reader(api), recent: Json[] = []
+  for (const m of latest.slice(0, context).toReversed()) recent.push(await reader.item(m, channel, 'history', method))
+  return keep(state, path, old, { conversation: channel, seen, to }, what, api, recent, `A new message to ${to}, not a thread reply. `)
 }
 
-async function reply(state: State, ref: string, text: string, old: Json | undefined, api: Slack, path: string): Promise<Json> {
+async function reply(state: State, ref: string, what: Parts, old: Json | undefined, context: number, api: Slack, path: string): Promise<Json> {
   const [channel, ts] = target(old?.thread || ref)
   const reader = new Reader(await api.init())
   if (old) checkAccount(api, old)
   else checkLink(ref, api, channel)
+  const method = 'conversations.replies'
   const thread = await reader.thread(channel, ts)
   const root = thread[0].thread_ts || thread[0].ts
   const key = `${channel}-${root}`
@@ -150,82 +183,96 @@ async function reply(state: State, ref: string, text: string, old: Json | undefi
   if (same && same !== old)
     throw new SlackError('USAGE', `${same.id} already waits for this thread. Use that ID to make its next version`)
   if (old && !same) throw new SlackError('USAGE', 'The thread changed. Reread it before drafting')
-  const last = await reader.item(thread.findLast(m => m.user !== api.me) || thread.at(-1)!,
-    channel, 'thread', 'conversations.replies')
-  const id = old?.id ?? `D${state.next_draft_number++}`, version = old ? old.version + 1 : 1
-  const next = {
-    id, version, thread: key, thread_seen: thread.at(-1)!.ts, to: last.from, text,
-    permalink: last.permalink, user: api.me, team: TEAM,
+  const last = await reader.item(thread.findLast(m => m.user !== api.me) || thread.at(-1)!, channel, 'thread', method)
+  const recent: Json[] = []
+  for (const m of context ? thread.slice(-context) : []) recent.push(await reader.item(m, channel, 'thread', method))
+  return keep(state, path, old,
+    { thread: key, thread_seen: thread.at(-1)!.ts, to: last.from, permalink: last.permalink }, what, api, recent)
+}
+
+/** Stop when someone wrote since the draft. */
+async function checkFresh(d: Json, state: State, channel: string, ts: string | undefined, api: Slack): Promise<void> {
+  if (ts) {
+    const thread = await new Reader(api).thread(channel, ts)
+    if (thread[0].ts !== ts) throw new SlackError('API_CHANGED', 'The draft thread root is missing', 'conversations.replies')
+    const seen = Number(d.thread_seen || state.seen?.[d.thread]?.last || 0)
+    if (!Number.isFinite(seen) || thread.some(m => Number(m.ts) > seen && m.user !== api.me))
+      throw new SlackError('USAGE', 'The thread has changed since the draft. Reread it, revise the draft and get fresh approval')
+    return
   }
-  state.pending_drafts = [...state.pending_drafts.filter(d => d !== old), next]
-  save(path, state)
-  return {
-    sent: false, draft: next,
-    next: `Show the user the exact text, ID and version. Only after explicit approval here for ${id} version ${version}, run slack post ${id} --confirm ${version}`,
+  const method = 'conversations.history', seen = Number(d.seen)
+  const r = await api.call(method, { channel, limit: 100, ...(seen > 0 && { oldest: seen.toFixed(6) }) })
+  if (!Number.isFinite(seen) || (r.messages ?? []).some((m: Json) => stamp(m.ts, method) > seen && m.user !== api.me))
+    throw new SlackError('USAGE', `${d.to} wrote since the draft. Reread with slack history ${channel}, revise the draft and get fresh approval`)
+}
+
+// Text and files become one message. Until files.completeUploadExternal the upload is visible to nobody.
+async function share(api: Slack, channel: string, ts: string | undefined, text: string, files: Json[]): Promise<void> {
+  const method = 'files.completeUploadExternal'
+  try {
+    await api.call(method, {
+      files: JSON.stringify(files), channel_id: channel, ...(text && { initial_comment: text }), ...(ts && { thread_ts: ts }),
+    })
+  } catch (e) {
+    // A refusal names a Slack error. Anything else, such as a lost connection, may have gone through.
+    if (e instanceof SlackError && (['NO_ACCESS', 'RATE_LIMITED'].includes(e.kind) || /^Slack error: (?!unexpected)/.test(e.message)))
+      throw new SlackError('UPLOAD', `Slack refused to share the files: ${e.message}`, method)
+    throw e
   }
 }
 
-export async function post(id: string, version: string, api = new Slack(['chat.postMessage']), path = STATE): Promise<Json> {
+export async function post(id: string, version: string,
+                           api = new Slack(['chat.postMessage', 'files.getUploadURLExternal', 'files.completeUploadExternal']),
+                           path = STATE, wait?: number): Promise<Json> {
   if (!/^[1-9]\d*$/.test(version)) throw new SlackError('USAGE', 'Pass --confirm VERSION for the approved version')
   return locked(path, async state => {
     const d = pending(state, id)
     if (String(d.version) !== version) throw new SlackError('USAGE', `Draft ${id} is version ${d.version}. Get fresh approval`)
     if (redact(d.text) !== d.text)
       throw new SlackError('USAGE', 'The message appears to contain credentials. Remove them and prepare a fresh draft')
-    if (d.conversation) return postNew(d, api, path)
-    if (!/^[CDG][A-Z0-9]+-\d{10}\.\d{6}$/.test(d.thread)) throw localError('Invalid draft thread')
-    const [channel, ts] = target(d.thread)
+    if (!d.conversation && !/^[CDG][A-Z0-9]+-\d{10}\.\d{6}$/.test(d.thread)) throw localError('Invalid draft thread')
+    const [channel, thread]: [string, string | undefined] = d.conversation ? [d.conversation, undefined] : target(d.thread)
+    const files = await approvedFiles(d.files ?? [], id)
+    const unchanged = () => {
+      if (!isDeepStrictEqual(pending(load(path), id), d))
+        throw new SlackError('USAGE', 'Draft changed during the check. Review the current version and get fresh approval')
+    }
     checkAccount(await api.init(), d)
-    const thread = await new Reader(api).thread(channel, ts)
-    if (thread[0].ts !== ts) throw new SlackError('API_CHANGED', 'The draft thread root is missing', 'conversations.replies')
-    const seen = Number(d.thread_seen || state.seen?.[d.thread]?.last || 0)
-    const newer = thread.filter(m => Number(m.ts) > seen && m.user !== api.me)
-    if (!Number.isFinite(seen) || newer.length)
-      throw new SlackError('USAGE', 'The thread has changed since the draft. Reread it, revise the draft and get fresh approval')
-    if (!isDeepStrictEqual(pending(load(path), id), d))
-      throw new SlackError('USAGE', 'Draft changed during the check. Review the current version and get fresh approval')
-    const r = await api.call('chat.postMessage', {
-      channel, thread_ts: ts, text: d.text, unfurl_links: false, unfurl_media: false,
-    })
-    stamp(r.ts, 'chat.postMessage')
-    const permalink = `${api.url.replace(/\/+$/, '')}/archives/${channel}/p${r.ts.replace('.', '')}?thread_ts=${ts}&cid=${channel}`
+    await checkFresh(d, state, channel, thread, api)
+    unchanged()
+    let ts: string | undefined
+    const method = files.length ? 'files.completeUploadExternal' : 'chat.postMessage'
+    if (files.length) {
+      const uploaded = await uploadAll(api, files, wait)
+      // Uploading takes time, so look again right before the message becomes visible.
+      await checkFresh(d, state, channel, thread, api)
+      unchanged()
+      await share(api, channel, thread, d.text, uploaded)
+      ts = await sharedMessage(api, channel, thread, uploaded.map(f => f.id), wait)
+    } else {
+      const r = await api.call(method, { channel, ...(thread && { thread_ts: thread }), text: d.text, unfurl_links: false, unfurl_media: false })
+      stamp(r.ts, method)
+      ts = r.ts
+    }
+    const permalink = ts && `${api.url.replace(/\/+$/, '')}/archives/${channel}/p${ts.replace('.', '')}` +
+      (thread ? `?thread_ts=${thread}&cid=${channel}` : '')
+    const names = files.map(f => f.name)
     try {
       const current = load(path)
       if (!isDeepStrictEqual(pending(current, id), d)) throw localError('Draft changed during send')
       current.pending_drafts = current.pending_drafts.filter(x => x.id !== id)
-      current.sent.push({ id, version: d.version, to: d.to ?? null, thread: d.thread, permalink, ts: r.ts, at: utc() })
+      current.sent.push({
+        id, version: d.version, to: d.to ?? null, ...(thread ? { thread: d.thread } : { conversation: channel }),
+        ...(names.length && { files: names }), permalink: permalink ?? null, ts: ts ?? null, at: utc(),
+      })
       save(path, current)
     } catch {
-      throw new SlackError('BUG', `Slack accepted ${id}, but local history could not be updated. Do not retry`, 'chat.postMessage',
-        'Verify the reply in Slack and reconcile ~/.local/share/slack-review/state.json before continuing.')
+      throw new SlackError('BUG', `Slack accepted ${id}, but local history could not be updated. Do not retry`, method,
+        'Verify the message in Slack and reconcile ~/.local/share/slack-review/state.json before continuing.')
     }
-    return { sent: id, to: d.to ?? null, permalink }
+    return {
+      sent: id, to: d.to ?? null, ...(names.length && { files: names }), permalink: permalink ?? null,
+      ...(!permalink && { note: `Slack accepted the message, but it is not visible yet. Do not send it again. Look with slack history ${channel}` }),
+    }
   })
-}
-
-async function postNew(d: Json, api: Slack, path: string): Promise<Json> {
-  const channel = d.conversation as string, id = d.id as string
-  checkAccount(await api.init(), d)
-  const method = 'conversations.history'
-  const seen = Number(d.seen)
-  const r = await api.call(method, { channel, limit: 100, ...(seen > 0 && { oldest: seen.toFixed(6) }) })
-  const newer = (r.messages ?? []).filter((m: Json) => stamp(m.ts, method) > seen && m.user !== api.me)
-  if (!Number.isFinite(seen) || newer.length)
-    throw new SlackError('USAGE', `${d.to} wrote since the draft. Reread with slack history ${channel}, revise the draft and get fresh approval`)
-  if (!isDeepStrictEqual(pending(load(path), id), d))
-    throw new SlackError('USAGE', 'Draft changed during the check. Review the current version and get fresh approval')
-  const sent = await api.call('chat.postMessage', { channel, text: d.text, unfurl_links: false, unfurl_media: false })
-  stamp(sent.ts, 'chat.postMessage')
-  const permalink = `${api.url.replace(/\/+$/, '')}/archives/${channel}/p${sent.ts.replace('.', '')}`
-  try {
-    const current = load(path)
-    if (!isDeepStrictEqual(pending(current, id), d)) throw localError('Draft changed during send')
-    current.pending_drafts = current.pending_drafts.filter(x => x.id !== id)
-    current.sent.push({ id, version: d.version, to: d.to ?? null, conversation: channel, permalink, ts: sent.ts, at: utc() })
-    save(path, current)
-  } catch {
-    throw new SlackError('BUG', `Slack accepted ${id}, but local history could not be updated. Do not retry`, 'chat.postMessage',
-      'Verify the message in Slack and reconcile ~/.local/share/slack-review/state.json before continuing.')
-  }
-  return { sent: id, to: d.to ?? null, permalink }
 }

@@ -16,11 +16,12 @@ Each skill in `.claude/skills/` works on its own. Copy only the ones you want.
 
 ```text
 mgr status                                   agents, Slack and your own status commands in one read
-mgr connect                                  which sign-ins work (Jira, GitLab, Slack) and how to fix the rest
+mgr connect                                  which sign-ins work (Jira, Confluence, GitLab, Slack) and how to fix the rest
 mgr delegate shop fix-table-sort brief.md    start a named agent on a task in ~/work/shop
 mgr panes                                    running agents, their state and what you last told them
 mgr sessions "rate limit"                    search past Claude and Codex conversations
 mgr resume 1a2b3c4d                          reopen one of them
+mgr confluence DOCS "rate limit"             search the pages of a Confluence space
 slack activity                               everything unread in Slack's Activity tab
 ```
 

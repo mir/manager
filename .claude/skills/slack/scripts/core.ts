@@ -175,7 +175,7 @@ function failed(name: string, reason: string, stderr: string, kind = 'COMMAND'):
     return problem('AUTH', 'First check glab config get host: if it is not the company host, run glab config set host HOST -g. ' +
       'Only if glab auth status --hostname HOST fails, sign in with a personal access token (gitlab skill, "Signing in to glab").')
   if (name === 'acli' && /unauthori[sz]ed|auth login/i.test(stderr))
-    return problem('AUTH', 'Sign in with acli jira auth login --web --site SITE (or acli confluence auth login --web --site SITE): atlassian skill, "Signing in to acli".')
+    return problem('AUTH', 'Jira and Confluence are separate sign-ins: acli jira auth login --web or acli confluence auth login --web, then choose the site. See the atlassian skill, "Signing in to acli".')
   if (name === 'rex') {
     if (/socket|connect|server|dial unix|rex_server/i.test(stderr))
       return problem('SERVER', 'Launch Rex and check that REX_SERVER points to a running Rex server.')

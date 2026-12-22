@@ -3,6 +3,7 @@ import { dispatch, type Program } from './cli.ts'
 import { commands as agents } from './agents.ts'
 import { commands as delegate } from './delegate.ts'
 import { commands as status } from './status.ts'
+import { commands as confluence } from './confluence.ts'
 import { commands as connect } from './connect.ts'
 import { pluginProblems, plugins } from './plugins.ts'
 
@@ -16,6 +17,7 @@ const program: Program = {
 const groups = {
   Overview: [...status, ...connect],
   Agents: [...agents, ...delegate],
+  Search: confluence,
   ...Object.assign({}, ...plugins.map(p => p.commands)),
 }
 

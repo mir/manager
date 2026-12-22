@@ -17,7 +17,7 @@ export function configured(): void {
 export const STATE = join(HOME, '.local/state/slack-api')
 export const EXIT: Record<string, number> = {
   BUG: 1, USAGE: 2, TOKEN_EXPIRED: 11, RATE_LIMITED: 12, NETWORK: 13,
-  API_CHANGED: 14, NO_ACCESS: 15, BROWSER: 16, BLOCKED: 17,
+  API_CHANGED: 14, NO_ACCESS: 15, BROWSER: 16, BLOCKED: 17, UPLOAD: 18,
 }
 
 export const fixes: Record<string, string> = {
@@ -28,6 +28,7 @@ export const fixes: Record<string, string> = {
   API_CHANGED: 'Check the workspace and recent errors in ~/.local/state/slack-api/errors.jsonl. See `slack doctor --help`.',
   NO_ACCESS: 'Check the channel, timestamp or permalink and confirm you can open it in Slack.',
   BROWSER: 'Check the dedicated Chrome profile with `slack setup status`. If stopped, run `slack setup start`.',
+  UPLOAD: 'Nothing was posted. The draft and its approval still hold, so repeat the same slack post. If it fails again, make a version without the file (slack draft ID --no-files) or let the user attach it in Slack.',
   BLOCKED: 'Stop. Do not work around the Slack allowlist.',
   BUG: 'Inspect the affected scripts/slack*.ts module and recent errors in ~/.local/state/slack-api/errors.jsonl.',
 }

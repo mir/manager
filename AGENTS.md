@@ -44,8 +44,9 @@ For "connect everything", run `mgr connect`, then ask the user once to approve e
 
 | Service | Use | Check | Sign in |
 |---|---|---|---|
-| Jira | `acli` | `acli jira auth status` | atlassian skill: `acli jira auth login --web --site SITE` in a Rex pane |
-| Confluence | Atlassian MCP server | its tools are listed | user runs `/mcp` |
+| Jira | `acli` | `acli jira auth status` | atlassian skill: `acli jira auth login --web` in a Rex pane |
+| Confluence | `mgr confluence` to search a space, `acli` to read a page | `acli confluence auth status` | atlassian skill: `acli confluence auth login --web` in a Rex pane |
+| Confluence, all spaces at once | Atlassian MCP server | its tools are listed | user runs `/mcp` |
 | GitLab | `glab` | `glab auth status --hostname HOST` | gitlab skill: personal access token from the prefilled token page, `pbpaste \| glab auth login --hostname HOST --stdin`, then `glab config set host HOST -g` |
 | Slack | `slack` | `slack doctor` | `slack setup login --wait --timeout 300` in the background; follow the `state` it reports |
 | Google Calendar, Docs, Drive, Sheets, Slides | claude.ai connectors | their tools are listed | their `authenticate` tool |

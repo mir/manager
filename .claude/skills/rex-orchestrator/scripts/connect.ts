@@ -11,8 +11,10 @@ export type Connection = { check: string[], signIn: string, json?: boolean }
 // Checks for the tools the sibling skills use, when installed. Settings add or replace them by name.
 function builtIn(): Record<string, Connection> {
   const found: Record<string, Connection> = {}
-  if (which('acli')) found.Jira = { check: ['acli', 'jira', 'auth', 'status'],
-    signIn: 'acli jira auth login --web --site SITE in a pane you can answer (atlassian skill, "Signing in to acli")' }
+  // acli signs in to each product separately.
+  if (which('acli')) for (const [name, product] of [['Jira', 'jira'], ['Confluence', 'confluence']])
+    found[name] = { check: ['acli', product, 'auth', 'status'],
+      signIn: `acli ${product} auth login --web in a pane you can answer, then choose the site (atlassian skill, "Signing in to acli")` }
   if (which('glab')) found.GitLab = { check: ['glab', 'auth', 'status'],
     signIn: 'personal access token from the prefilled token page, then pbpaste | glab auth login --hostname HOST --stdin and glab config set host HOST -g (gitlab skill, "Signing in to glab")' }
   if (section('slack')) {
@@ -54,10 +56,10 @@ async function connect(): Promise<Result> {
 }
 
 export const commands: Command[] = [{
-  name: 'connect', summary: 'Which sign-ins work: Jira, GitLab, Slack and the checks in your settings', run: connect,
+  name: 'connect', summary: 'Which sign-ins work: Jira, Confluence, GitLab, Slack and the checks in your settings', run: connect,
   help: `Runs each tool's own status command, such as glab auth status, and says how to sign in to the missing ones.
 It changes nothing and opens no browser. Ask the user before any sign-in.
-Built in, when installed: acli (Jira), glab (GitLab) and the slack skill (Slack).
+Built in, when installed: acli (Jira and Confluence, each with its own sign-in), glab (GitLab) and the slack skill (Slack).
 Add or replace checks under connections in the settings, each a check command and how to sign in:
-  "connections": { "Confluence": { "check": ["acli", "confluence", "auth", "status"], "signIn": "acli confluence auth login --web --site SITE" } }`,
+  "connections": { "GitHub": { "check": ["gh", "auth", "status"], "signIn": "gh auth login --web" } }`,
 }]
