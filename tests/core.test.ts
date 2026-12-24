@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import type { Slack } from '../.claude/skills/slack/scripts/slack_client.ts'
+import type { Slack } from '../.agents/skills/slack/scripts/slack_client.ts'
 
 process.env.AGENT_SKILLS_CONFIG = new URL('fixtures/settings.json', import.meta.url).pathname
-const { ToolError, clean, line, readText, redact, within } = await import('../.claude/skills/rex-orchestrator/scripts/core.ts')
-const { Reader } = await import('../.claude/skills/slack/scripts/slack_read.ts')
+const { ToolError, clean, line, readText, redact, within } = await import('../.agents/skills/rex-orchestrator/scripts/core.ts')
+const { Reader } = await import('../.agents/skills/slack/scripts/slack_read.ts')
 
 const dir = mkdtempSync(join(tmpdir(), 'mgr-test-'))
 after(() => rmSync(dir, { recursive: true }))
@@ -63,7 +63,7 @@ test('Slack paging fails on a missing cursor, or returns the partial list when a
 async function failure(name: string, stderr: string): Promise<InstanceType<typeof ToolError>> {
   const path = join(dir, name)
   writeFileSync(path, `#!/bin/sh\necho '${stderr}' >&2\nexit 2\n`, { mode: 0o755 })
-  const { run } = await import('../.claude/skills/rex-orchestrator/scripts/core.ts')
+  const { run } = await import('../.agents/skills/rex-orchestrator/scripts/core.ts')
   return run(path, []).then(() => assert.fail('expected a failure'), (error: InstanceType<typeof ToolError>) => error)
 }
 

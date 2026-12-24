@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 process.env.AGENT_SKILLS_CONFIG = new URL('fixtures/connect.json', import.meta.url).pathname
-const { pickSpace, plain, snippet, walk } = await import('../.claude/skills/rex-orchestrator/scripts/confluence.ts')
-const { ToolError } = await import('../.claude/skills/rex-orchestrator/scripts/core.ts')
+const { pickSpace, plain, snippet, walk } = await import('../.agents/skills/rex-orchestrator/scripts/confluence.ts')
+const { ToolError } = await import('../.agents/skills/rex-orchestrator/scripts/core.ts')
 
 const tree: Record<string, string[]> = { 1: ['2', '3'], 2: ['4', '1'], 3: [], 4: [] }
 const titles: Record<string, string> = { 1: 'Home', 2: 'Guides', 3: 'Release policy', 4: 'Setup' }

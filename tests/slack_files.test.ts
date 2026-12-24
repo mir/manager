@@ -3,12 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, afterEach, test } from 'node:test'
-import type { Json } from '../.claude/skills/slack/scripts/core.ts'
-import type { Slack } from '../.claude/skills/slack/scripts/slack_client.ts'
+import type { Json } from '../.agents/skills/slack/scripts/core.ts'
+import type { Slack } from '../.agents/skills/slack/scripts/slack_client.ts'
 
 process.env.AGENT_SKILLS_CONFIG = new URL('fixtures/settings.json', import.meta.url).pathname
-const { SlackError } = await import('../.claude/skills/slack/scripts/slack_base.ts')
-const { draft, post } = await import('../.claude/skills/slack/scripts/slack_drafts.ts')
+const { SlackError } = await import('../.agents/skills/slack/scripts/slack_base.ts')
+const { draft, post } = await import('../.agents/skills/slack/scripts/slack_drafts.ts')
 
 const dir = mkdtempSync(join(tmpdir(), 'slack-files-'))
 const realFetch = globalThis.fetch

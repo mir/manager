@@ -34,7 +34,7 @@ Never ask for credentials, cookies or tokens, and never read the profile's files
 - People and channels by name, with their IDs and handles.
 - After approval: thread replies, new DMs and channel posts, with files if needed, reactions, marking as read.
 
-Not covered: canvases, the contents of files others shared, and ordinary channel posts outside your mentions and threads unless you read that channel's history or search. A company Slack bot or MCP server usually sees only the channels it was added to, and never your DMs or unread state.
+Not covered: canvases, the contents of files others shared, and ordinary channel posts outside your mentions and threads unless you read that channel's history or search. For canvases and files, or when `slack` fails and its `error.fix` does not help, open Slack in the browser: `references/browser.md`. A company Slack bot or MCP server usually sees only the channels it was added to, and never your DMs or unread state.
 
 ## Reading
 

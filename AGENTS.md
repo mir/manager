@@ -30,9 +30,10 @@ Before reviewing or merging an MR, check that no other agent is working on it.
 
 ## Tools
 
-Skills in `.claude/skills/`:
+Skills in `.agents/skills/`:
 - `rex-orchestrator` (`mgr`): status, delegation, panes, sessions, resume and cleanup. For status questions run `mgr status` first.
 - `slack` (`slack`): use it first for Slack tasks.
+- `slack-style`: load it before drafting any Slack message.
 - `gitlab`, `atlassian`, `openmetadata`: which CLI or MCP server to use, and how to set it up.
 - `company-mcp`: the company MCP servers and plugins, and how to install them.
 

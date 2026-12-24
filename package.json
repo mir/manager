@@ -9,7 +9,7 @@
   "scripts": {
     "check": "npm run typecheck && npm run lint && npm test",
     "typecheck": "tsc",
-    "lint": "oxlint --type-aware --no-ignore .claude/skills tests",
+    "lint": "oxlint --type-aware --no-ignore .agents/skills tests",
     "test": "node --test tests/*.test.ts"
   },
   "devDependencies": {

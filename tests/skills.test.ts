@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-const SKILLS = new URL('../.claude/skills/', import.meta.url).pathname
+const SKILLS = new URL('../.agents/skills/', import.meta.url).pathname
 const SHARED = ['cli.ts', 'core.ts', 'settings.ts']
 const skills = readdirSync(SKILLS).filter(name => existsSync(join(SKILLS, name, 'SKILL.md')))
 

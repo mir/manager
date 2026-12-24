@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 process.env.AGENT_SKILLS_CONFIG = new URL('fixtures/settings.json', import.meta.url).pathname
-const { trim, trimOptions, trimmed } = await import('../.claude/skills/slack/scripts/slack_trim.ts')
+const { trim, trimOptions, trimmed } = await import('../.agents/skills/slack/scripts/slack_trim.ts')
 
 const base = { where: '#general', time: 't', from: 'Ann Lee', mine: false, sources: ['history'], channel: 'C1', ts: '1' }
 const top = { ...base, id: 'C1-1', text: 'x'.repeat(50), files: [{ name: 'a.pdf' }], notShown: ['contents of 1 file'], permalink: 'https://x/p1' }

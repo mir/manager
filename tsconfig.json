@@ -17,8 +17,8 @@
     "noUnusedParameters": true
   },
   "include": [
-    ".claude/skills/*/scripts/**/*.ts",
-    ".claude/skills/*/plugins/**/*.ts",
+    ".agents/skills/*/scripts/**/*.ts",
+    ".agents/skills/*/plugins/**/*.ts",
     "tests/**/*.ts"
   ]
 }

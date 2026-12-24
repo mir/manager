@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import type { Json } from '../.claude/skills/rex-orchestrator/scripts/core.ts'
-import type { Slack } from '../.claude/skills/slack/scripts/slack_client.ts'
+import type { Json } from '../.agents/skills/rex-orchestrator/scripts/core.ts'
+import type { Slack } from '../.agents/skills/slack/scripts/slack_client.ts'
 
 process.env.AGENT_SKILLS_CONFIG = new URL('fixtures/settings.json', import.meta.url).pathname
-const { TEAM } = await import('../.claude/skills/slack/scripts/slack_base.ts')
-const { conversation } = await import('../.claude/skills/slack/scripts/slack_find.ts')
-const { draft, post } = await import('../.claude/skills/slack/scripts/slack_drafts.ts')
+const { TEAM } = await import('../.agents/skills/slack/scripts/slack_base.ts')
+const { conversation } = await import('../.agents/skills/slack/scripts/slack_find.ts')
+const { draft, post } = await import('../.agents/skills/slack/scripts/slack_drafts.ts')
 
 const dir = mkdtempSync(join(tmpdir(), 'slack-test-'))
 after(() => rmSync(dir, { recursive: true }))
@@ -76,9 +76,9 @@ test('a new message is not posted after the other person wrote', async () => {
   assert.ok(!calls.some(([m]) => m === 'chat.postMessage'))
 })
 
-const { content } = await import('../.claude/skills/slack/scripts/slack_content.ts')
-const { resolveQuery } = await import('../.claude/skills/slack/scripts/slack_find.ts')
-const { Reader } = await import('../.claude/skills/slack/scripts/slack_read.ts')
+const { content } = await import('../.agents/skills/slack/scripts/slack_content.ts')
+const { resolveQuery } = await import('../.agents/skills/slack/scripts/slack_find.ts')
+const { Reader } = await import('../.agents/skills/slack/scripts/slack_read.ts')
 
 test('a bot message shows its attachments and blocks, and says what it left out', () => {
   const jira = content({

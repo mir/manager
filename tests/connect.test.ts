@@ -6,7 +6,7 @@ import { test } from 'node:test'
 process.env.AGENT_SKILLS_CONFIG = new URL('fixtures/connect.json', import.meta.url).pathname
 process.env.MGR_WORK_ROOT = tmpdir()
 process.env.PATH = '/usr/bin:/bin'
-const { commands } = await import('../.claude/skills/rex-orchestrator/scripts/connect.ts')
+const { commands } = await import('../.agents/skills/rex-orchestrator/scripts/connect.ts')
 
 test('connect reports each sign-in and how to fix the missing ones', async () => {
   const result = await commands[0].run({ positionals: [], flags: {}, json: false })

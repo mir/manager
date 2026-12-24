@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Args, Command, Program } from '../.claude/skills/rex-orchestrator/scripts/cli.ts'
+import type { Args, Command, Program } from '../.agents/skills/rex-orchestrator/scripts/cli.ts'
 
 process.env.AGENT_SKILLS_CONFIG = new URL('fixtures/settings.json', import.meta.url).pathname
-const { defaults, dispatch } = await import('../.claude/skills/rex-orchestrator/scripts/cli.ts')
-const { ToolError } = await import('../.claude/skills/rex-orchestrator/scripts/core.ts')
+const { defaults, dispatch } = await import('../.agents/skills/rex-orchestrator/scripts/cli.ts')
+const { ToolError } = await import('../.agents/skills/rex-orchestrator/scripts/core.ts')
 
 let got: Args | undefined
 const list: Command = {
